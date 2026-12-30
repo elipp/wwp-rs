@@ -1,19 +1,20 @@
-//! A map to blow craters in. Left click: explode, 1..9 and 0: size 10..90 and 100, N/P: map, T: theme,
-//! B: indestructible borders, R: reset, M: show the solid mask, right drag or arrows: pan, wheel: zoom.
+//! A map to throw grenades on. Hold left and pull: throw, F: fuse, G: bounce, E: explode at the cursor,
+//! 1..9 and 0: its size 10..90 and 100, N/P: map, T: theme, B: indestructible borders, R: reset, M: show the solid mask,
+//! right drag or arrows: pan, wheel: zoom.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use bevy::asset::RenderAssetUsages;
 use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::sprite::Anchor;
 use land::{Borders, Land, Rect as Area};
 use loader::img;
 use loader::theme::Theme;
+use physics::world::World as Physics;
 
-use crate::view;
+use crate::play::{self, Art, Play};
+use crate::view::{self, rgba};
 
 const TILE: i32 = 128;
 const MAX_ZOOM: f32 = 16.0;
@@ -73,20 +74,20 @@ impl Maps {
 }
 
 #[derive(Resource)]
-struct Shown {
-    land: Land,
+pub struct Shown {
+    pub world: Physics,
     /// By row; their entities are only ever despawned with `MapRoot`.
     tiles: Vec<Handle<Image>>,
     /// Not uploaded yet.
-    dirty: Vec<Area>,
+    pub dirty: Vec<Area>,
 }
 
 #[derive(Resource)]
-struct Controls {
-    size: i32,
+pub struct Controls {
+    pub size: i32,
     mask: bool,
     /// Physical pixels to a game pixel; 0 until the first map is up.
-    zoom: f32,
+    pub zoom: f32,
     /// World.
     center: Vec2,
 }
@@ -102,15 +103,16 @@ pub fn plugin(maps: Maps) -> impl Fn(&mut App) + Send + Sync + 'static {
             .add_systems(Startup, |mut commands: Commands| {
                 commands.spawn(Camera2d);
             })
-            // Chained: `Shown` of a new map is there, its old one gone, before `explode` and `upload`.
-            // Only `show` despawns, and nothing queries what it does.
+            // Chained: a new map's `Shown` and `Play` are there before what follows uses them.
+            // `show` despawns only `MapRoot`s, which nothing else queries; `play::sync` only bodies, last;
+            // effects are despawned in `FixedUpdate`, which is not interleaved with this.
             .add_systems(
                 Update,
                 (
                     choose,
                     show.run_if(resource_changed::<Maps>),
                     look,
-                    (explode, upload).run_if(resource_exists::<Shown>).chain(),
+                    (play::happen, upload, play::sync).run_if(resource_exists::<Shown>).chain(),
                     title,
                 )
                     .chain(),
@@ -136,7 +138,13 @@ fn choose(keys: Res<ButtonInput<KeyCode>>, mut maps: ResMut<Maps>, mut controls:
     }
 }
 
-fn show(mut commands: Commands, maps: Res<Maps>, old: Query<Entity, With<MapRoot>>, mut images: ResMut<Assets<Image>>) {
+fn show(
+    mut commands: Commands,
+    maps: Res<Maps>,
+    art: Res<Art>,
+    old: Query<Entity, With<MapRoot>>,
+    mut images: ResMut<Assets<Image>>,
+) {
     let (land, theme) = match maps.load() {
         Ok(loaded) => loaded,
         Err(e) => {
@@ -188,7 +196,10 @@ fn show(mut commands: Commands, maps: Res<Maps>, old: Query<Entity, With<MapRoot
             }
         }
     });
-    commands.insert_resource(Shown { land, tiles, dirty: vec![map] });
+    // The water line is the map's bottom for now.
+    let world = Physics::new(land, art.shapes.clone(), map.y1, 0);
+    commands.insert_resource(Shown { world, tiles, dirty: vec![map] });
+    commands.insert_resource(Play::default());
 }
 
 fn look(
@@ -205,7 +216,7 @@ fn look(
 ) {
     let Some(shown) = shown else { return };
     if controls.zoom == 0.0 {
-        let map = shown.land.bounds();
+        let map = shown.world.land.bounds();
         let size = Vec2::new(map.x1 as f32, map.y1 as f32);
         controls.zoom = (window.physical_size().as_vec2() / size).min_element().floor().clamp(1.0, MAX_ZOOM);
         controls.center = Vec2::new(size.x, -size.y) / 2.0;
@@ -239,26 +250,9 @@ fn look(
     view::aim(&window, new, controls.center, projection, transform);
 }
 
-fn explode(
-    buttons: Res<ButtonInput<MouseButton>>,
-    window: Single<&Window>,
-    // `look` just set it, unlike its `GlobalTransform`.
-    camera: Single<&Transform, With<Camera2d>>,
-    controls: Res<Controls>,
-    mut shown: ResMut<Shown>,
-) {
-    if !buttons.just_pressed(MouseButton::Left) {
-        return;
-    }
-    let Some(cursor) = view::cursor(&window) else { return };
-    let at = camera.translation.truncate() + cursor / controls.zoom;
-    let changed = shown.land.explode(controls.size, at.x.floor() as i32, (-at.y).floor() as i32);
-    shown.dirty.extend(changed);
-}
-
 /// Re-uploads the tiles that changed.
 fn upload(controls: Res<Controls>, mut shown: ResMut<Shown>, mut images: ResMut<Assets<Image>>, mut mask: Local<bool>) {
-    let map = shown.land.bounds();
+    let map = shown.world.land.bounds();
     if *mask != controls.mask {
         *mask = controls.mask;
         shown.dirty.push(map);
@@ -277,8 +271,8 @@ fn upload(controls: Res<Controls>, mut shown: ResMut<Shown>, mut images: ResMut<
         let mut data = Vec::with_capacity((TILE * TILE * 4) as usize);
         for y in tile.y0..tile.y1 {
             for x in tile.x0..tile.x1 {
-                let color = shown.land.color(x, y);
-                data.extend(if *mask && shown.land.solid(x, y) { tint(color) } else { color });
+                let color = shown.world.land.color(x, y);
+                data.extend(if *mask && shown.world.land.solid(x, y) { tint(color) } else { color });
             }
         }
         let image = rgba((tile.x1 - tile.x0) as usize, (tile.y1 - tile.y0) as usize, data);
@@ -293,15 +287,17 @@ fn tint([r, g, b, _]: [u8; 4]) -> [u8; 4] {
     [r / 3 + 170, g / 3, b / 3 + 170, 255]
 }
 
-fn title(maps: Res<Maps>, controls: Res<Controls>, mut window: Single<&mut Window>) {
-    if maps.is_changed() || controls.is_changed() {
+fn title(maps: Res<Maps>, controls: Res<Controls>, arm: Res<play::Arm>, mut window: Single<&mut Window>) {
+    if maps.is_changed() || controls.is_changed() || arm.is_changed() {
         let name = |p: &Path| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let title = format!(
-            "wwp-rs: {} ({} of {}), {}, size {}",
+            "wwp-rs: {} ({} of {}), {}, fuse {} s, bounce {} %, E: size {}",
             name(&maps.images[maps.image]),
             maps.image + 1,
             maps.images.len(),
             name(&maps.themes[maps.theme]),
+            arm.fuse,
+            arm.bounce,
             controls.size,
         );
         // `look` touches `controls` every frame.
@@ -309,14 +305,4 @@ fn title(maps: Res<Maps>, controls: Res<Controls>, mut window: Single<&mut Windo
             window.title = title;
         }
     }
-}
-
-fn rgba(width: usize, height: usize, data: Vec<u8>) -> Image {
-    Image::new(
-        Extent3d { width: width as u32, height: height as u32, depth_or_array_layers: 1 },
-        TextureDimension::D2,
-        data,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    )
 }

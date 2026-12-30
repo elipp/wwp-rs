@@ -18,3 +18,4 @@ bevy = { version = "0.20.1", default-features = false, features = [
 ] }
 land = { path = "../land" }
 loader = { path = "../loader" }
+physics = { path = "../physics" }

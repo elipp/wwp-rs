@@ -3,9 +3,7 @@
 use std::io;
 use std::sync::Arc;
 
-use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::sprite::Anchor;
 use loader::anim::{Anim, Cel};
 use loader::archive::Archive;
@@ -182,7 +180,7 @@ fn show(
                 .cels
                 .iter()
                 .map(|cel| {
-                    let image = image(&cel.pixels, &item.palette)?;
+                    let image = view::image(&cel.pixels, &item.palette)?;
                     Some((images.add(image), Vec2::new(cel.x as f32, cel.y as f32)))
                 })
                 .collect();
@@ -202,24 +200,6 @@ fn show(
             ));
         }
     });
-}
-
-/// `None` if it has no pixels, which a texture can't be.
-fn image(pixels: &Pixels, palette: &Palette) -> Option<Image> {
-    let size = Extent3d {
-        width: pixels.width as u32,
-        height: pixels.height as u32,
-        depth_or_array_layers: 1,
-    };
-    (!pixels.data.is_empty()).then(|| {
-        Image::new(
-            size,
-            TextureDimension::D2,
-            pixels.rgba(palette),
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::RENDER_WORLD,
-        )
-    })
 }
 
 fn animate(time: Res<Time>, mut shown: Query<(&Shown, &mut Sprite, &mut Transform, &mut Visibility)>) {

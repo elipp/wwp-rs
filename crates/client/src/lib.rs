@@ -1,9 +1,10 @@
-//! The client: the landscape (`land_view.rs`), or with the argument `sprites` the sprite viewer (`viewer.rs`).
+//! The client: the landscape (`land_view.rs`) and what moves on it (`play.rs`), or with the argument `sprites` the sprite viewer (`viewer.rs`).
 
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
 mod land_view;
 mod paths;
+mod play;
 mod view;
 mod viewer;
 
@@ -33,7 +34,7 @@ fn start(sprites: bool) -> io::Result<()> {
     if sprites {
         app.add_plugins(viewer::plugin(viewer::load()?));
     } else {
-        app.add_plugins(land_view::plugin(land_view::find()?));
+        app.add_plugins((land_view::plugin(land_view::find()?), play::plugin(play::load()?)));
     }
     app.run();
     Ok(())

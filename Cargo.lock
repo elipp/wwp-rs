@@ -2126,6 +2126,7 @@ dependencies = [
  "bevy",
  "land",
  "loader",
+ "physics",
 ]
 
 [[package]]
@@ -4284,6 +4285,14 @@ dependencies = [
  "indexmap",
  "serde",
  "serde_derive",
+]
+
+[[package]]
+name = "physics"
+version = "0.1.0"
+dependencies = [
+ "land",
+ "loader",
 ]
 
 [[package]]
