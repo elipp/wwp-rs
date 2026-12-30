@@ -14,6 +14,8 @@ use loader::font::Font;
 use loader::pixels::{Palette, Pixels};
 use loader::{img, sprite};
 
+use crate::view;
+
 /// In game pixels.
 const VIEW: Vec2 = Vec2::new(640.0, 360.0);
 const LABEL: f32 = 8.0;
@@ -135,21 +137,10 @@ fn camera(mut commands: Commands) {
     commands.spawn(Camera2d);
 }
 
-/// A game pixel is a whole number of physical ones, else nearest sampling draws them unevenly.
-fn fit(
-    window: Single<&Window>,
-    mut camera: Single<(&mut Projection, &mut Transform), With<Camera2d>>,
-) {
-    let size = window.physical_size();
-    let pixels = (size.as_vec2() / VIEW).min_element().floor().max(1.0);
+fn fit(window: Single<&Window>, mut camera: Single<(&mut Projection, &mut Transform), With<Camera2d>>) {
+    let zoom = (window.physical_size().as_vec2() / VIEW).min_element().floor().max(1.0);
     let (projection, transform) = &mut *camera;
-    if let Projection::Orthographic(ortho) = &mut **projection {
-        // `ScalingMode::WindowSize`: a world unit is a logical pixel at scale 1.
-        ortho.scale = window.scale_factor() / pixels;
-    }
-    // An odd size has its center in the middle of a physical pixel.
-    transform.translation.x = (size.x % 2) as f32 * 0.5 / pixels;
-    transform.translation.y = (size.y % 2) as f32 * 0.5 / pixels;
+    view::aim(&window, zoom, Vec2::ZERO, projection, transform);
 }
 
 fn turn(keys: Res<ButtonInput<KeyCode>>, mut viewer: ResMut<Viewer>) {

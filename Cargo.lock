@@ -2124,6 +2124,7 @@ name = "client"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "land",
  "loader",
 ]
 
@@ -3311,6 +3312,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "364b49d1c98c07972e16fe1346463becc08bcd663da04e6e37ab1bea068dce6a"
 dependencies = [
  "regex-automata",
+]
+
+[[package]]
+name = "land"
+version = "0.1.0"
+dependencies = [
+ "loader",
 ]
 
 [[package]]

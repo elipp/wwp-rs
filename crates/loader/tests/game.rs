@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use loader::archive::Archive;
 use loader::bank::Bank;
 use loader::font::Font;
+use loader::theme::Theme;
 use loader::{img, sprite};
 
 /// `WWP_DIR` overrides the default of `<repo>/assets/game/app`.
@@ -85,5 +86,25 @@ fn needs_game_loose_images_parse() {
     assert_eq!(paths.len(), 332);
     for path in paths {
         img::parse(&std::fs::read(&path).unwrap()).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    }
+}
+
+#[test]
+fn needs_game_every_theme_loads() {
+    let Some(game) = game() else { return };
+    for set in ["Custom", "Level"] {
+        let mut count = 0;
+        for entry in std::fs::read_dir(game.join("data").join(set)).unwrap() {
+            let path = entry.unwrap().path();
+            if !path.is_dir() {
+                continue;
+            }
+            let theme = Theme::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(theme.rim[3], 255, "{}", path.display());
+            assert_eq!(theme.gradient.pixels.width, 8);
+            assert_eq!((theme.back.anim.width, theme.back.anim.height, theme.back.cels.len()), (640, 160, 1));
+            count += 1;
+        }
+        assert_eq!(count, 31);
     }
 }

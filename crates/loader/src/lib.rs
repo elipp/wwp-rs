@@ -9,3 +9,4 @@ pub mod img;
 pub mod lz;
 pub mod pixels;
 pub mod sprite;
+pub mod theme;
