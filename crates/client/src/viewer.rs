@@ -4,7 +4,6 @@ use std::io;
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::ScalingMode;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::sprite::Anchor;
@@ -104,7 +103,7 @@ pub fn plugin(items: Vec<Item>) -> impl Fn(&mut App) + Send + Sync + 'static {
         app.insert_resource(Viewer { items, pages, page: 0 })
             .add_systems(Startup, camera)
             // (`show` also runs on the first update: the resource is new.) Chained: it despawns the old page, applied before `animate` queries it.
-            .add_systems(Update, (turn, show.run_if(resource_changed::<Viewer>), animate).chain());
+            .add_systems(Update, (fit, turn, show.run_if(resource_changed::<Viewer>), animate).chain());
     }
 }
 
@@ -133,13 +132,24 @@ fn lay_out(items: &[Item]) -> Vec<Vec<Placed>> {
 }
 
 fn camera(mut commands: Commands) {
-    commands.spawn((
-        Camera2d,
-        Projection::Orthographic(OrthographicProjection {
-            scaling_mode: ScalingMode::AutoMin { min_width: VIEW.x + 16.0, min_height: VIEW.y + 16.0 },
-            ..OrthographicProjection::default_2d()
-        }),
-    ));
+    commands.spawn(Camera2d);
+}
+
+/// A game pixel is a whole number of physical ones, else nearest sampling draws them unevenly.
+fn fit(
+    window: Single<&Window>,
+    mut camera: Single<(&mut Projection, &mut Transform), With<Camera2d>>,
+) {
+    let size = window.physical_size();
+    let pixels = (size.as_vec2() / VIEW).min_element().floor().max(1.0);
+    let (projection, transform) = &mut *camera;
+    if let Projection::Orthographic(ortho) = &mut **projection {
+        // `ScalingMode::WindowSize`: a world unit is a logical pixel at scale 1.
+        ortho.scale = window.scale_factor() / pixels;
+    }
+    // An odd size has its center in the middle of a physical pixel.
+    transform.translation.x = (size.x % 2) as f32 * 0.5 / pixels;
+    transform.translation.y = (size.y % 2) as f32 * 0.5 / pixels;
 }
 
 fn turn(keys: Res<ButtonInput<KeyCode>>, mut viewer: ResMut<Viewer>) {
