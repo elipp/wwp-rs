@@ -38,26 +38,27 @@ pub struct Throw {
     pub bounce: i32,
 }
 
-impl Throw {
-    /// 0x41e6b0, 0x421f20.
-    fn body(&self) -> Body {
-        let direction = [sin(self.angle), -cos(self.angle)];
-        Body {
-            kind: Kind::Grenade(Grenade { fuse: self.fuse }),
-            collides: COLLIDES,
-            bounce: [0x9999, self.bounce * ONE / 100],
-            at: self.at,
-            speed: direction.map(|d| mul(d, self.power) * SPEED),
-            // Its wind factor is 0.
-            immune: true,
-            ..Body::new(layer::MISSILE, shape::GRENADE)
-        }
+/// 0x421f20. `direction`: a unit vector, `bounce`: percent.
+pub(crate) fn thrown(at: [i32; 2], direction: [i32; 2], power: i32, fuse: i32, bounce: i32) -> Body {
+    Body {
+        kind: Kind::Grenade(Grenade { fuse }),
+        collides: COLLIDES,
+        bounce: [0x9999, bounce * ONE / 100],
+        at,
+        speed: direction.map(|d| mul(d, power) * SPEED),
+        // Its wind factor is 0.
+        immune: true,
+        ..Body::new(layer::MISSILE, shape::GRENADE)
     }
 }
 
 impl World {
     pub(crate) fn throw(&mut self, throw: &Throw) {
-        let body = throw.body();
+        let direction = [sin(throw.angle), -cos(throw.angle)];
+        self.launch(thrown(throw.at, direction, throw.power, throw.fuse, throw.bounce));
+    }
+
+    pub(crate) fn launch(&mut self, body: Body) {
         // At the start only land counts.
         if blocked(&self.land, &self.shapes[body.shape], body.at) {
             self.marked = None;

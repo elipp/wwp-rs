@@ -6,6 +6,7 @@ use crate::body::{Body, Kind, POINT, Side, WATER, layer, travel};
 use crate::fixed::{ONE, div, mul, normalize, random};
 use crate::grenade::Throw;
 use crate::shape::Shape;
+use crate::worm::{Act, State};
 
 pub const GRAVITY: i32 = 0x3d70;
 /// Below the water line, in pixels: everything is removed. 0x432e00.
@@ -13,7 +14,12 @@ const DEPTH: i32 = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
+    /// Not in the game: from nowhere.
     Throw(Throw),
+    /// Ignored if it is gone.
+    Worm { id: u32, act: Act },
+    /// The one worm whose turn it is.
+    Select(u32),
     /// Not in the game.
     Explode { at: [i32; 2], size: i32 },
 }
@@ -29,9 +35,18 @@ pub enum Event {
 }
 
 #[derive(Clone, Copy)]
-enum Other {
+pub(crate) enum Other {
     Land,
     Body(usize),
+}
+
+/// Of `World::climb`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Climb {
+    Step,
+    /// No ground.
+    Off,
+    Blocked,
 }
 
 /// What the overlap marks were made for; they are kept until it changes. 0x408320.
@@ -46,8 +61,11 @@ pub(crate) struct Marked {
 pub struct World {
     pub land: Land,
     pub(crate) shapes: Vec<Shape>,
-    /// In the order they came, which is that of steps and of tests within a layer.
+    /// In the order they came.
     pub(crate) bodies: Vec<Body>,
+    /// Indices of `bodies` in the order of steps and of tests within a layer; a change of layer moves one to the end.
+    /// Holes close after the tick.
+    slots: Vec<Option<usize>>,
     /// Pixels; water is below this.
     pub water: i32,
     pub gravity: i32,
@@ -67,6 +85,7 @@ impl World {
             land,
             shapes,
             bodies: Vec::new(),
+            slots: Vec::new(),
             water,
             gravity: GRAVITY,
             wind: 0,
@@ -101,44 +120,102 @@ impl World {
 
     pub fn spawn(&mut self, body: Body) -> u32 {
         self.last_id += 1;
+        self.slots.push(Some(self.bodies.len()));
         self.bodies.push(Body { id: self.last_id, ..body });
         self.marked = None;
         self.last_id
     }
 
+    /// Takes back the last one.
+    pub(crate) fn unspawn(&mut self) {
+        self.bodies.pop();
+        self.slots.pop();
+        self.marked = None;
+    }
+
+    /// Index into `bodies`, which is sorted by id.
+    pub(crate) fn find(&self, id: u32) -> Option<usize> {
+        self.bodies.binary_search_by_key(&id, |b| b.id).ok()
+    }
+
     pub fn tick(&mut self, inputs: &[Input]) -> Vec<Event> {
-        for i in 0..self.bodies.len() {
-            self.step(i);
+        // One that changes its layer meanwhile gets another step at the end.
+        let mut slot = 0;
+        while let Some(&body) = self.slots.get(slot) {
+            slot += 1;
+            if let Some(i) = body {
+                self.step(i, slot as i32);
+            }
         }
         for input in inputs {
             match input {
                 Input::Throw(throw) => self.throw(throw),
+                &Input::Worm { id, act } => self.act(id, act),
+                &Input::Select(id) => self.select(id),
                 &Input::Explode { at, size } => self.explode(at, size, 100),
             }
         }
+        // The missiles' parent comes before the teams (0x44a270, 0x44a830), so what a worm throws starts a tick later.
         for i in 0..self.bodies.len() {
-            match self.bodies[i].kind {
-                Kind::Plain => {}
-                Kind::Grenade(_) => self.update_grenade(i),
+            if let Kind::Grenade(_) = self.bodies[i].kind {
+                self.update_grenade(i);
             }
         }
-        let count = self.bodies.len();
-        self.bodies.retain(|b| !b.gone);
-        if self.bodies.len() != count {
-            self.marked = None;
+        for i in 0..self.bodies.len() {
+            if let Kind::Worm(_) = self.bodies[i].kind {
+                self.update_worm(i);
+            }
         }
+        self.sweep();
         self.tick += 1;
         std::mem::take(&mut self.events)
     }
 
+    /// Removes what is gone. 0x4082a0.
+    fn sweep(&mut self) {
+        if self.bodies.iter().any(|b| b.gone) {
+            let mut kept = 0;
+            let moved: Vec<_> = self
+                .bodies
+                .iter()
+                .map(|b| {
+                    kept += !b.gone as usize;
+                    (!b.gone).then(|| kept - 1)
+                })
+                .collect();
+            for slot in &mut self.slots {
+                *slot = slot.and_then(|i| moved[i]);
+            }
+            self.bodies.retain(|b| !b.gone);
+            self.marked = None;
+        }
+        self.slots.retain(Option::is_some);
+    }
+
+    /// 0x40bdd0.
+    pub(crate) fn set_layer(&mut self, i: usize, layer: u32) {
+        if self.bodies[i].layer == layer {
+            return;
+        }
+        self.bodies[i].layer = layer;
+        for slot in &mut self.slots {
+            if *slot == Some(i) {
+                *slot = None;
+            }
+        }
+        self.slots.push(Some(i));
+        self.marked = None;
+    }
+
     /// 0x4083a0.
-    fn step(&mut self, i: usize) {
+    /// `index`: from 1.
+    fn step(&mut self, i: usize, index: i32) {
         let body = &mut self.bodies[i];
         if body.immovable {
             return;
         }
         // So one whose ground is dug away hangs for up to 13 ticks.
-        if (self.tick + i as i32 + 1) % 13 == 0 || body.moving() {
+        if (self.tick + index) % 13 == 0 || body.moving() {
             body.asleep = false;
         }
         if body.asleep {
@@ -162,8 +239,8 @@ impl World {
             time = moved.left;
             match moved.hit {
                 None => {}
-                Some((Other::Land, side)) => self.bodies[i].bounce(side),
-                Some((Other::Body(other), side)) => self.meet(i, other, side),
+                Some((other, side)) if self.bodies[i].worm().is_some() => self.worm_hits(i, other, side),
+                Some((other, side)) => self.meet(i, other, side),
             }
         }
         let body = &mut self.bodies[i];
@@ -195,6 +272,9 @@ impl World {
             let body = &mut self.bodies[i];
             body.at = above;
             body.speed = [mul(vx, 0xcccc), -vy];
+            if body.worm().is_some_and(|w| w.state != State::Flying) {
+                self.set_state(i, State::Flying);
+            }
             return false;
         }
         let body = &mut self.bodies[i];
@@ -225,13 +305,85 @@ impl World {
     }
 
     /// Body `i` ran into `other`. 0x40a910.
-    fn meet(&mut self, i: usize, other: usize, side: Side) {
-        if let Ok([body, other]) = self.bodies.get_disjoint_mut([i, other]) {
-            other.hit_by(body, side);
+    pub(crate) fn meet(&mut self, i: usize, other: Other, side: Side) {
+        if let Other::Body(j) = other {
+            let dealt = match self.bodies[j].kind {
+                Kind::Worm(_) => self.worm_is_hit(j, i, side),
+                _ => self.share(j, i, side),
+            };
+            if dealt {
+                return;
+            }
+        }
+        self.bounce(i, side);
+        if let Other::Body(j) = other {
+            self.bodies[j].settle();
         }
     }
 
-    fn test_beside(&mut self, i: usize, by: [i32; 2]) -> Option<Other> {
+    /// `by` ran into `i`; always true. 0x40a670.
+    pub(crate) fn share(&mut self, i: usize, by: usize, side: Side) -> bool {
+        if let Ok([body, by]) = self.bodies.get_disjoint_mut([i, by]) {
+            body.hit_by(by, side);
+        }
+        true
+    }
+
+    /// 0x40a5c0.
+    fn bounce(&mut self, i: usize, side: Side) {
+        let Body { at: [x, y], speed: [vx, _], slides, .. } = self.bodies[i];
+        if slides && side.axis() == 0 {
+            let x = if vx >= 0 { x + ONE } else { x - ONE };
+            if self.place(i, [x, y - ONE]) || self.place(i, [x, y + ONE]) {
+                self.bodies[i].slide();
+                return;
+            }
+        }
+        self.bodies[i].bounce(side);
+    }
+
+    pub(crate) fn free(&mut self, i: usize, at: [i32; 2]) -> bool {
+        self.test(i, at).is_none()
+    }
+
+    /// Moves it there if that is free. vf51, 0x4092f0.
+    pub(crate) fn place(&mut self, i: usize, at: [i32; 2]) -> bool {
+        let free = self.free(i, at);
+        if free {
+            let body = &mut self.bodies[i];
+            body.at = at;
+            body.asleep = false;
+        }
+        free
+    }
+
+    /// Where a step of `dx` from `at` gets it, at most `most` px up or down. `Off` changes only x, `Blocked` nothing.
+    /// vf54, 0x40a9f0.
+    pub(crate) fn climb(&mut self, i: usize, at: &mut [i32; 2], dx: i32, most: i32) -> Climb {
+        let x = at[0] + dx;
+        let mut y = at[1];
+        if self.free(i, [x, y]) {
+            for _ in 0..most {
+                if !self.free(i, [x, y + ONE]) {
+                    *at = [x, y];
+                    return Climb::Step;
+                }
+                y += ONE;
+            }
+            at[0] = x;
+            return Climb::Off;
+        }
+        for _ in 0..most {
+            y -= ONE;
+            if self.free(i, [x, y]) {
+                *at = [x, y];
+                return Climb::Step;
+            }
+        }
+        Climb::Blocked
+    }
+
+    pub(crate) fn test_beside(&mut self, i: usize, by: [i32; 2]) -> Option<Other> {
         let at = self.bodies[i].at;
         self.test(i, [at[0] + by[0], at[1] + by[1]])
     }
@@ -249,13 +401,12 @@ impl World {
             if layer == layer::LAND {
                 return (!self.land_overlapped && self.land.touches(&shape.mask, shape.origin, at)).then_some(Other::Land);
             }
-            self.bodies
-                .iter()
-                .enumerate()
-                .find(|&(j, b)| {
-                    b.layer == layer && j != i && !b.gone && !b.overlapped && shape.touches(at, &self.shapes[b.shape], b.at)
-                })
-                .map(|(j, _)| Other::Body(j))
+            let mut slots = self.slots.iter().flatten();
+            let hit = slots.find(|&&j| {
+                let b = &self.bodies[j];
+                b.layer == layer && j != i && !b.gone && !b.overlapped && shape.touches(at, &self.shapes[b.shape], b.at)
+            });
+            hit.map(|&j| Other::Body(j))
         })
     }
 
@@ -286,7 +437,11 @@ impl World {
         let crater = self.land.explode(size, at[0] >> 16, at[1] >> 16);
         self.events.push(Event::Explosion { at, size, crater });
         let radius = (2 * size + 4) * ONE;
-        for body in self.bodies.iter_mut().filter(|b| !b.gone && !b.immune) {
+        for i in 0..self.bodies.len() {
+            let body = &mut self.bodies[i];
+            if body.gone || body.immune {
+                continue;
+            }
             let mut way = [body.at[0].wrapping_sub(at[0]), body.at[1].wrapping_sub(at[1])];
             let distance = normalize(&mut way);
             if distance > radius {
@@ -296,6 +451,9 @@ impl World {
             if damage != 0 {
                 body.impulse(way.map(|u| mul(damage * u / 5, body.push) * strength / 100));
                 body.damage += damage;
+                if body.worm().is_some() {
+                    self.worm_is_blasted(i);
+                }
             }
         }
     }

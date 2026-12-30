@@ -1,11 +1,15 @@
-//! `GameCollisionTask` (0x40b930) and what a step does to one body alone. Ropes (+0xc4) and the mines' sliding
-//! bounce (+0x44, 0x40a490) are left out.
+//! `GameCollisionTask` (0x40b930) and what a step does to one body alone. Ropes (+0xc4) are left out.
 
 use crate::fixed::{ONE, div, mul};
 use crate::grenade::Grenade;
+use crate::worm::Worm;
 
 pub mod layer {
     pub const LAND: u32 = 1;
+    /// Of a worm that stands, that acts or is thrown about, that jumps.
+    pub const WORM: u32 = 2;
+    pub const BUSY_WORM: u32 = 3;
+    pub const JUMPER: u32 = 4;
     pub const MISSILE: u32 = 0xd;
 }
 
@@ -24,6 +28,7 @@ pub const FRICTION: i32 = 96 * ONE / 100;
 pub enum Kind {
     Plain,
     Grenade(Grenade),
+    Worm(Worm),
 }
 
 /// Offsets are the original's.
@@ -38,6 +43,8 @@ pub struct Body {
     pub collides: u32,
     /// Index into the world's. +0x3c.
     pub shape: usize,
+    /// At a wall it tries to get over a bump first (0x40a490). +0x44.
+    pub slides: bool,
     /// +0x48.
     pub immovable: bool,
     /// +0x4c.
@@ -86,6 +93,7 @@ impl Body {
             layer,
             collides: 0,
             shape,
+            slides: false,
             immovable: false,
             mass: ONE,
             radius: 16 * ONE,
@@ -128,7 +136,7 @@ impl Body {
         self.speed = self.speed.map(|v| mul(v, factor));
     }
 
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         if self.speed[0].abs() + self.speed[1].abs() < STILL {
             self.speed = [0, 0];
         }
@@ -163,6 +171,19 @@ impl Body {
         other.speed[across] -= div(impulse, other.mass);
         other.settle();
         self.settle();
+    }
+
+    /// The sliding bounce's, if there is a way over the bump.
+    pub(crate) fn slide(&mut self) {
+        self.speed[0] = mul(self.speed[0], self.friction * 30 / 32);
+        self.settle();
+    }
+
+    pub fn worm(&self) -> Option<&Worm> {
+        match &self.kind {
+            Kind::Worm(worm) => Some(worm),
+            _ => None,
+        }
     }
 
     /// Point 7 of the step.

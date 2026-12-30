@@ -1,6 +1,7 @@
 //! What moves on the map: throwing, the world's ticks, sprites of bodies, explosions' looks.
 //! Bodies live in the world only; `sync` makes the entities follow.
 
+use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex};
 
@@ -13,11 +14,14 @@ use loader::bank::Bank;
 use loader::font::Font;
 use loader::img;
 use loader::pixels::Palette;
+use land::Land;
+use physics::anim::{INFOS, REVERSED};
 use physics::body::{Body, Kind};
-use physics::fixed::{ONE, cos, sin};
+use physics::fixed::{ONE, cos, mul, sin};
 use physics::grenade::Throw;
-use physics::shape::Shape;
-use physics::world::{Event, Input};
+use physics::shape::{self, Shape};
+use physics::world::{Event, Input, World as Physics};
+use physics::worm::{Act, HEALTH, State, Worm};
 
 use crate::land_view::{Controls, Shown};
 use crate::view;
@@ -28,6 +32,10 @@ const POW: usize = 0x25e;
 const BLAST: usize = 0x262;
 const FLASH: usize = 0x266;
 const SMOKE: usize = 0x26b;
+/// First of the teams' colors.
+const SIGHT: usize = 0;
+const ARROW: usize = 0x12;
+const POWER: usize = 0x275;
 /// In `water.bnk`.
 const SUNK_GRENADE: usize = 30;
 /// Of the power, a tick.
@@ -36,7 +44,23 @@ const CHARGE: i32 = 0x369;
 const BAR: f32 = 64.0;
 /// Top left of the fuse's, from the body: the center is at (-18, 18).
 const LABEL: Vec2 = Vec2::new(-25.0, 26.0);
+/// Center of a worm's health above it.
+const HEALTH_UP: f32 = 25.0;
+const ARROW_UP: f32 = 80.0;
+/// As in `Play::held`.
+const ARROWS: [KeyCode; 4] = [KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::ArrowUp, KeyCode::ArrowDown];
+const FUSES: [KeyCode; 5] = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5];
 const WHITE: [u8; 4] = [255; 4];
+const WORMS: i32 = 4;
+/// Dots at full power.
+const DOTS: i32 = 16;
+/// Ids of three sprites: level, uphill, downhill. 0x416090.
+const LEANING: [u32; 14] =
+    [0x94, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x1b7, 0x20d, 0x24c, 0x25b];
+const WALK: u32 = 0x94;
+const FLY: u32 = 0xa0;
+/// Ids from here on are in `water.bnk`.
+const WATER_IDS: u32 = 0x27b;
 /// [G] The engine's color 9.
 const RED: [u8; 4] = [255, 0, 0, 255];
 
@@ -60,17 +84,26 @@ pub fn load() -> io::Result<Files> {
         water: Bank::parse(water.get("water.bnk")?)?,
         fonts: [font("stdwht1.fnt")?, font("stdred1.fnt")?],
     };
-    if files.main.anims.len() <= SMOKE + 2 || files.water.anims.len() <= SUNK_GRENADE {
+    if files.main.anims.len() <= POWER || files.water.anims.len() <= SUNK_GRENADE {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "sprites are missing"));
     }
     Ok(files)
 }
 
-/// `None` where a frame is empty; else also its top left from the sprite's center, y up.
+/// `None` where a frame is empty.
 #[derive(Clone)]
 struct Reel {
     anim: Anim,
-    frames: Arc<[Option<(Handle<Image>, Vec2)>]>,
+    frames: Arc<[Option<Frame>]>,
+}
+
+#[derive(Clone)]
+struct Frame {
+    image: Handle<Image>,
+    /// Its top left from the sprite's center, y up.
+    offset: Vec2,
+    /// The same if mirrored.
+    mirrored: Vec2,
 }
 
 impl Reel {
@@ -79,14 +112,16 @@ impl Reel {
         let center = Vec2::new((anim.width / 2) as f32, (anim.height / 2) as f32);
         let mut frame = |cel: &Cel, palette: &Palette| {
             let image = images.add(view::image(&cel.pixels, palette)?);
-            Some((image, Vec2::new(cel.x as f32 - center.x, center.y - cel.y as f32)))
+            let offset = Vec2::new(cel.x as f32 - center.x, center.y - cel.y as f32);
+            let mirrored = Vec2::new(-offset.x - cel.pixels.width as f32, offset.y);
+            Some(Frame { image, offset, mirrored })
         };
         // (`load` parsed the bank, a bad frame shows as an empty one.)
         let frames = bank.cels(index).unwrap_or_default().iter().map(|cel| frame(cel, &bank.palette)).collect();
         Self { anim, frames }
     }
 
-    fn at(&self, phase: i32) -> Option<&(Handle<Image>, Vec2)> {
+    fn at(&self, phase: i32) -> Option<&Frame> {
         self.frames.get(self.anim.frame(phase) as usize)?.as_ref()
     }
 }
@@ -102,6 +137,13 @@ pub struct Art {
     smoke: Vec<Reel>,
     /// By seconds less 1: calm, and the two that blink in the last 3 s.
     labels: [Vec<Handle<Image>>; 3],
+    /// By the engine's id.
+    worm: HashMap<u32, Reel>,
+    sight: Reel,
+    arrow: Reel,
+    power: Reel,
+    /// By number, with their widths.
+    health: Vec<(Handle<Image>, f32)>,
 }
 
 /// What the next throw is like; stays over maps.
@@ -128,6 +170,94 @@ pub struct Play {
     events: Vec<Event>,
     /// Id, position and angle of the bodies before the last tick.
     before: Vec<(u32, [i32; 2], i32)>,
+    selected: u32,
+    /// Over the selected one until it is told to do something.
+    arrow: bool,
+    /// Left, right, up, down; also a press that is over before the next tick.
+    held: [bool; 4],
+    tapped: [bool; 4],
+    gauges: HashMap<u32, Gauge>,
+}
+
+/// What is drawn of a worm and runs after its real value. 16.16.
+struct Gauge {
+    health: i32,
+    /// How far out the crosshair is. +0x280.
+    sight: i32,
+    /// +0x284.
+    aim: i32,
+}
+
+impl Gauge {
+    /// 0x417170, 0x41ea90.
+    fn follow(&mut self, worm: &Worm) {
+        let health = worm.health * ONE;
+        self.health = mul(health, 0x1999) + mul(self.health, 0xe666);
+        if (health - self.health).abs() < ONE {
+            self.health = health;
+        }
+        self.sight = if aims(worm) { mul(0xcccc, self.sight) + 0x3333 } else { 0 };
+        self.aim = mul(0xcccc, self.aim) + mul(0x3333, worm.aim);
+    }
+}
+
+/// The crosshair is up.
+fn aims(worm: &Worm) -> bool {
+    matches!(worm.state, State::Aiming | State::Charging | State::Firing | State::Thrown | State::Done)
+}
+
+impl Play {
+    /// Puts worms on a new map: not the game's places.
+    pub fn new(world: &mut Physics, shapes: &[Shape]) -> Self {
+        let width = world.land.bounds().x1;
+        for n in 0..WORMS {
+            let middle = width * (2 * n + 1) / (2 * WORMS);
+            // From there outward, up to halfway to the next one.
+            let columns = (0..width / (2 * WORMS)).step_by(4).flat_map(|d| [middle + d, middle - d]);
+            for x in columns {
+                let ground = ground(&world.land, &shapes[shape::WORM], x, world.water);
+                if ground.is_some_and(|y| world.spawn_worm([x * ONE, y * ONE]).is_some()) {
+                    break;
+                }
+            }
+        }
+        let mut play = Self::default();
+        if let Some(first) = world.bodies().first() {
+            play.select(first.id);
+        }
+        play
+    }
+
+    fn select(&mut self, id: u32) {
+        self.selected = id;
+        self.arrow = true;
+        self.inputs.push(Input::Select(id));
+    }
+
+    /// The one after `selected`, or itself.
+    fn next(&self, world: &Physics) -> Option<u32> {
+        let worms = || world.bodies().iter().filter(|b| b.worm().is_some_and(|w| w.state != State::Drowning));
+        worms().find(|b| b.id > self.selected).or_else(|| worms().next()).map(|b| b.id)
+    }
+
+    /// What the camera follows, world.
+    pub fn focus(&self, world: &Physics) -> Option<Vec2> {
+        let bodies = world.bodies();
+        let selected = bodies.iter().find(|b| b.id == self.selected);
+        let body = bodies
+            .iter()
+            .rfind(|b| b.worm().is_none())
+            .or(selected.filter(|b| b.moving()))
+            .or_else(|| bodies.iter().find(|b| b.moving()))
+            .or(selected)?;
+        Some(Vec2::new(body.at[0] as f32, -body.at[1] as f32) / 65536.0)
+    }
+}
+
+/// Highest place to stand in a column, a little above the water.
+fn ground(land: &Land, shape: &Shape, x: i32, water: i32) -> Option<i32> {
+    let free = |y: i32| !land.touches(&shape.mask, shape.origin, [x * ONE, y * ONE]);
+    (shape.origin[1]..water - 20).find(|&y| free(y) && !free(y + 1))
 }
 
 #[derive(Component)]
@@ -137,9 +267,17 @@ pub struct Looks {
     offset: Vec2,
 }
 
-/// A child of `Looks`.
+/// A child of `Looks`: a fuse or a worm's health.
 #[derive(Component)]
-pub struct FuseLabel;
+pub struct Label;
+
+/// Of the selected worm; always there, hidden if not needed.
+#[derive(Component)]
+pub enum Hud {
+    Sight,
+    Arrow,
+    Dot(i32),
+}
 
 #[derive(Component)]
 pub struct PowerBar;
@@ -188,6 +326,9 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
                     Transform::from_xyz(0.0, 0.0, 3.0),
                     Visibility::Hidden,
                 ));
+                for hud in [Hud::Sight, Hud::Arrow].into_iter().chain((0..DOTS).map(Hud::Dot)) {
+                    commands.spawn((hud, Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden));
+                }
             })
             .add_systems(
                 RunFixedMainLoop,
@@ -208,13 +349,43 @@ fn art(files: &Files, images: &mut Assets<Image>) -> Art {
     let sunk = Reel::new(&files.water, SUNK_GRENADE, images);
     let [white, red] = &files.fonts;
     let labels = [(white, WHITE), (red, WHITE), (red, RED)]
-        .map(|(font, border)| (b'1'..=b'5').map(|digit| images.add(label(font, digit, border))).collect());
-    Art { shapes: files.shapes.clone(), grenade, sunk, pow, blast, flash, smoke, labels }
+        .map(|(font, border)| (b'1'..=b'5').map(|digit| images.add(label(font, &[digit], border))).collect());
+    let health = (0..=HEALTH).map(|n| {
+        let image = label(red, n.to_string().as_bytes(), WHITE);
+        let width = image.width() as f32;
+        (images.add(image), width)
+    });
+    let health = health.collect();
+    let more = LEANING.iter().chain(&[FLY]).flat_map(|id| [id + 1, id + 2]);
+    let worm = INFOS.iter().map(|i| i.id).chain(more).map(|id| {
+        let reel = match id {
+            ..WATER_IDS => Reel::new(&files.main, id as usize - 2, images),
+            _ => Reel::new(&files.water, (id - WATER_IDS) as usize, images),
+        };
+        (id, reel)
+    });
+    let worm = worm.collect();
+    let [sight, arrow, power] = [SIGHT, ARROW, POWER].map(|i| Reel::new(&files.main, i, images));
+    Art {
+        shapes: files.shapes.clone(),
+        grenade,
+        sunk,
+        pow,
+        blast,
+        flash,
+        smoke,
+        labels,
+        worm,
+        sight,
+        arrow,
+        power,
+        health,
+    }
 }
 
 /// A black box with a rounded border. 0x4068a0.
-fn label(font: &Font, digit: u8, border: [u8; 4]) -> Image {
-    let text = font.draw(&[digit]);
+fn label(font: &Font, text: &[u8], border: [u8; 4]) -> Image {
+    let text = font.draw(text);
     let (width, height) = (text.width + 7, text.height + 1);
     let mut data = Vec::with_capacity(width * height * 4);
     for y in 0..height {
@@ -247,12 +418,15 @@ fn aim(
     buttons: Res<ButtonInput<MouseButton>>,
     window: Single<&Window>,
     camera: Single<&Transform, With<Camera2d>>,
-    controls: Res<Controls>,
+    shown: Res<Shown>,
+    mut controls: ResMut<Controls>,
     mut arm: ResMut<Arm>,
     mut play: ResMut<Play>,
 ) {
-    if keys.just_pressed(KeyCode::KeyF) {
-        arm.fuse = arm.fuse % 5 + 1;
+    for (i, key) in FUSES.into_iter().enumerate() {
+        if keys.just_pressed(key) {
+            arm.fuse = i as i32 + 1;
+        }
     }
     if keys.just_pressed(KeyCode::KeyG) {
         arm.bounce = 90 - arm.bounce;
@@ -266,10 +440,58 @@ fn aim(
             play.charge = Some(Charge { from: at, to: at, power: 0, released: false });
         }
     }
+    command(&keys, cursor, &arm, &shown.world, &mut controls, &mut play);
     if let Some(charge) = &mut play.charge {
         charge.to = cursor.unwrap_or(charge.to);
         charge.released |= !buttons.pressed(MouseButton::Left);
     }
+}
+
+/// The selected worm's keys.
+fn command(
+    keys: &ButtonInput<KeyCode>,
+    cursor: Option<Vec2>,
+    arm: &Arm,
+    world: &Physics,
+    controls: &mut Controls,
+    play: &mut Play,
+) {
+    let gone = !world.bodies().iter().any(|b| b.id == play.selected);
+    if (gone || keys.just_pressed(KeyCode::Tab))
+        && let Some(id) = play.next(world)
+    {
+        play.select(id);
+        controls.follow = true;
+    }
+    let mut acts = Vec::new();
+    if keys.just_pressed(KeyCode::Enter) {
+        acts.push(Act::Jump);
+    }
+    if keys.just_pressed(KeyCode::Backspace) {
+        acts.push(Act::JumpUp);
+    }
+    if keys.just_pressed(KeyCode::Space) {
+        acts.extend([Act::Fuse(arm.fuse * 1000), Act::Bounce(arm.bounce), Act::Fire]);
+    }
+    if keys.just_released(KeyCode::Space) {
+        acts.push(Act::Release);
+    }
+    if keys.just_pressed(KeyCode::KeyW)
+        && let Some(at) = cursor
+    {
+        acts.push(Act::Place(to_game(at)));
+    }
+    play.held = ARROWS.map(|key| keys.pressed(key));
+    let tapped = ARROWS.map(|key| keys.just_pressed(key));
+    for (old, new) in play.tapped.iter_mut().zip(tapped) {
+        *old |= new;
+    }
+    if !acts.is_empty() || play.held.contains(&true) || tapped.contains(&true) {
+        play.arrow = false;
+        controls.follow = true;
+    }
+    let id = play.selected;
+    play.inputs.extend(acts.into_iter().map(|act| Input::Worm { id, act }));
 }
 
 fn tick(arm: Res<Arm>, mut shown: ResMut<Shown>, mut play: ResMut<Play>) {
@@ -292,11 +514,23 @@ fn tick(arm: Res<Arm>, mut shown: ResMut<Shown>, mut play: ResMut<Play>) {
             play.charge = None;
         }
     }
+    let tapped = std::mem::take(&mut play.tapped);
+    for (k, act) in [Act::Left, Act::Right, Act::Up, Act::Down].into_iter().enumerate() {
+        if play.held[k] || tapped[k] {
+            play.inputs.push(Input::Worm { id: play.selected, act });
+        }
+    }
     play.before.clear();
     play.before.extend(shown.world.bodies().iter().map(|b| (b.id, b.at, b.angle)));
     let events = shown.world.tick(&play.inputs);
     play.inputs.clear();
     play.events.extend(events);
+    for body in shown.world.bodies() {
+        if let Some(worm) = body.worm() {
+            let new = Gauge { health: worm.health * ONE, sight: 0, aim: worm.aim };
+            play.gauges.entry(body.id).or_insert(new).follow(worm);
+        }
+    }
 }
 
 /// What the ticks did to the land, and their looks.
@@ -370,7 +604,7 @@ fn effects(
         }
         let frame = effect.reel.at(effect.phase);
         visibility.set_if_neq(if frame.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-        if let Some((image, offset)) = frame {
+        if let Some(Frame { image, offset, .. }) = frame {
             sprite.image = image.clone();
             let at = effect.at.floor();
             // Flashes over smoke.
@@ -387,6 +621,33 @@ fn effects(
     }
 }
 
+/// Of a worm: the sprite, whether it is mirrored and where it is, if not at the body. 0x416090.
+fn pose<'a>(art: &'a Art, body: &Body, worm: &Worm) -> (Option<&'a Frame>, bool, Option<[i32; 2]>) {
+    let mut id = worm.anim.id & !REVERSED;
+    let mut phase = worm.anim.phase;
+    if worm.anim.id & REVERSED != 0 {
+        phase = 0xffff - phase.min(0xffff);
+    }
+    let at = (worm.state == State::Walking && id == WALK).then_some([worm.base, body.at[1]]);
+    if LEANING.contains(&id) {
+        id += match worm.hill {
+            1 => 1,
+            -1 => 2,
+            _ => 0,
+        };
+    } else if id == FLY {
+        let [x, y] = body.at;
+        id += match ((x + y) >> 16) / 20 & 3 {
+            3 => 1,
+            n => n as u32,
+        };
+        // 0: up, 1.0: down.
+        let [vx, vy] = body.speed.map(|v| v as f32);
+        phase = (vx.abs().atan2(-vy) / std::f32::consts::PI * 65535.0) as i32;
+    }
+    (art.worm.get(&id).and_then(|reel| reel.at(phase)), worm.facing > 0, at)
+}
+
 /// Makes the entities follow the world's bodies; the only one to despawn `Looks`. Its commands run after it, so what
 /// it queries is alive.
 pub fn sync(
@@ -396,27 +657,42 @@ pub fn sync(
     controls: Res<Controls>,
     shown: Res<Shown>,
     play: Res<Play>,
-    mut looks: Query<(Entity, &mut Looks, &mut Sprite, &mut Transform), (Without<FuseLabel>, Without<PowerBar>)>,
-    mut labels: Query<(&ChildOf, &mut Sprite, &mut Transform, &mut Visibility), (With<FuseLabel>, Without<PowerBar>)>,
-    mut bar: Single<(&mut Sprite, &mut Transform, &mut Visibility), With<PowerBar>>,
+    mut looks: Query<
+        (Entity, &mut Looks, &mut Sprite, &mut Transform),
+        (Without<Label>, Without<PowerBar>, Without<Hud>),
+    >,
+    mut labels: Query<
+        (&ChildOf, &mut Sprite, &mut Transform, &mut Visibility),
+        (With<Label>, Without<PowerBar>, Without<Hud>),
+    >,
+    mut bar: Single<(&mut Sprite, &mut Transform, &mut Visibility), (With<PowerBar>, Without<Hud>)>,
+    mut hud: Query<(&Hud, &mut Sprite, &mut Transform, &mut Visibility)>,
 ) {
     let bodies = shown.world.bodies();
     let ticks = shown.world.ticks();
     // The original does not draw between ticks.
     let part = time.overstep_fraction();
+    // To whole physical pixels, like the camera.
+    let round = |at: Vec2| (at * controls.zoom).round() / controls.zoom;
     let place = |body: &Body| {
         let (from, angle) =
             play.before.iter().find(|b| b.0 == body.id).map_or((body.at, body.angle), |&(_, at, angle)| (at, angle));
         let mix = |a: i32, b: i32| a as f32 + (b as f32 - a as f32) * part;
         let at = Vec2::new(mix(from[0], body.at[0]), -mix(from[1], body.at[1])) / 65536.0;
-        // To whole physical pixels, like the camera.
-        ((at * controls.zoom).round() / controls.zoom, mix(angle, body.angle) as i32)
+        (round(at), mix(angle, body.angle) as i32)
     };
     let look = |body: &Body| {
         let (at, angle) = place(body);
-        let frame = if body.in_water { art.sunk.at(0) } else { art.grenade.at(angle) };
-        let (image, offset) = frame.cloned().unwrap_or_default();
-        (image, Transform::from_translation((at + offset).extend(1.0)), offset)
+        let (frame, flip, drawn) = match body.worm() {
+            Some(worm) => pose(&art, body, worm),
+            None if body.in_water => (art.sunk.at(0), false, None),
+            None => (art.grenade.at(angle), false, None),
+        };
+        let (image, offset) =
+            frame.map(|f| (f.image.clone(), if flip { f.mirrored } else { f.offset })).unwrap_or_default();
+        // (Not between two ticks: its way is in the frames.)
+        let drawn = drawn.map_or(at, |[x, y]| round(Vec2::new(x as f32, -y as f32) / 65536.0));
+        (image, flip, Transform::from_translation((drawn + offset).extend(1.0)), drawn + offset - at)
     };
 
     let mut seen = Vec::new();
@@ -427,31 +703,67 @@ pub fn sync(
             continue;
         };
         seen.push(old.body);
-        (sprite.image, *transform, old.offset) = look(body);
+        (sprite.image, sprite.flip_x, *transform, old.offset) = look(body);
     }
     for body in bodies.iter().filter(|b| !seen.contains(&b.id)) {
-        let (image, transform, offset) = look(body);
-        commands.spawn((Looks { body: body.id, offset }, Sprite::from_image(image), Anchor::TOP_LEFT, transform)).with_child((
-            FuseLabel,
-            Sprite::default(),
-            Visibility::Hidden,
-            Anchor::TOP_LEFT,
-            Transform::default(),
-        ));
+        let (image, flip_x, transform, offset) = look(body);
+        commands
+            .spawn((Looks { body: body.id, offset }, Sprite { image, flip_x, ..default() }, Anchor::TOP_LEFT, transform))
+            .with_child((Label, Sprite::default(), Visibility::Hidden, Anchor::TOP_LEFT, Transform::default()));
     }
     for (parent, mut sprite, mut transform, mut visibility) in &mut labels {
         let Ok((_, looks, ..)) = looks.get(parent.parent()) else { continue };
-        transform.translation = (LABEL - looks.offset).extend(0.5);
         let body = bodies.iter().find(|b| b.id == looks.body);
-        let fuse = match body {
-            Some(Body { kind: Kind::Grenade(g), in_water: false, .. }) => g.fuse,
-            _ => 0,
+        let mut at = LABEL;
+        let image = match body {
+            Some(Body { kind: Kind::Grenade(g), in_water: false, .. }) => {
+                let kind = if g.fuse >= 3000 { 0 } else { 1 + (ticks / 25 & 1) as usize };
+                ((g.fuse + 999) / 1000 - 1).try_into().ok().and_then(|i: usize| art.labels[kind].get(i))
+            }
+            Some(Body { kind: Kind::Worm(worm), in_water: false, .. }) => {
+                let health = play.gauges.get(&looks.body).map_or(worm.health, |g| g.health >> 16);
+                let (image, width) = &art.health[health.clamp(0, HEALTH) as usize];
+                at = Vec2::new(-(width / 2.0).floor(), HEALTH_UP + 8.0);
+                Some(image)
+            }
+            _ => None,
         };
-        let kind = if fuse >= 3000 { 0 } else { 1 + (ticks / 25 & 1) as usize };
-        let image = ((fuse + 999) / 1000 - 1).try_into().ok().and_then(|i: usize| art.labels[kind].get(i));
+        transform.translation = (at - looks.offset).extend(0.5);
         visibility.set_if_neq(if image.is_some() { Visibility::Inherited } else { Visibility::Hidden });
         if let Some(image) = image {
             sprite.image = image.clone();
+        }
+    }
+
+    let selected = bodies.iter().find_map(|b| (b.id == play.selected).then_some((b, b.worm()?, play.gauges.get(&b.id)?)));
+    for (hud, mut sprite, mut transform, mut visibility) in &mut hud {
+        // Reel, phase, mirrored, from the worm, z.
+        let what = selected.and_then(|(_, worm, gauge)| {
+            let way = Vec2::from(worm.direction(gauge.aim).map(|d| d as f32 / 65536.0)) * Vec2::new(1.0, -1.0);
+            let out = gauge.sight as f32 / 65536.0 * 80.0;
+            match *hud {
+                Hud::Sight if aims(worm) => {
+                    let phase = gauge.aim + (0x10100 - gauge.sight) * 2;
+                    Some((&art.sight, phase, worm.facing > 0, way * (14.0 + out), 3.0))
+                }
+                // 0x41e970.
+                Hud::Dot(n) if worm.state == State::Charging && n < worm.power >> 12 => {
+                    let part = (n * 0x10ccc / 16 + (worm.power & 0xfff)) as f32 / 65536.0;
+                    Some((&art.power, n * ONE / 16, false, way * (14.0 + out * part), 2.8 + n as f32 / 100.0))
+                }
+                Hud::Arrow if play.arrow => Some((&art.arrow, ticks * ONE / 50, false, Vec2::Y * ARROW_UP, 3.0)),
+                _ => None,
+            }
+        });
+        let shown = selected.zip(what).and_then(|((body, ..), (reel, phase, flip, by, z))| {
+            let frame = reel.at(phase)?;
+            Some((frame, flip, round(place(body).0 + by), z))
+        });
+        visibility.set_if_neq(if shown.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+        if let Some((frame, flip, at, z)) = shown {
+            sprite.image = frame.image.clone();
+            sprite.flip_x = flip;
+            transform.translation = (at + if flip { frame.mirrored } else { frame.offset }).extend(z);
         }
     }
 
@@ -493,12 +805,22 @@ mod tests {
         app.update();
     }
 
-    /// No window or rendering: that the systems get along, and entities follow the world's bodies.
-    #[test]
-    fn needs_game_throws_are_shown_and_cleaned_up() {
+    fn press(app: &mut App, window: Entity, key_code: KeyCode, state: ButtonState) {
+        let logical_key = Key::Character("".into());
+        app.world_mut().write_message(KeyboardInput { key_code, logical_key, state, text: None, repeat: false, window });
+    }
+
+    fn updates(app: &mut App, count: usize) {
+        for _ in 0..count {
+            app.update();
+        }
+    }
+
+    /// No window or rendering.
+    fn app() -> Option<(App, Entity)> {
         if !crate::paths::game().exists() {
             eprintln!("skipping: {} not found (set WWP_DIR)", crate::paths::game().display());
-            return;
+            return None;
         }
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), InputPlugin))
@@ -509,44 +831,145 @@ mod tests {
         // Above the map's middle, in the sky.
         window.set_physical_cursor_position(Some((960.0, 200.0).into()));
         let window = app.world_mut().spawn((window, PrimaryWindow)).id();
-        app.update();
-        app.update();
+        updates(&mut app, 2);
+        Some((app, window))
+    }
 
-        click(&mut app, window, ButtonState::Pressed);
-        for _ in 0..10 {
-            app.update();
-        }
-        assert_eq!((count::<Looks>(&mut app), app.world().resource::<Play>().charge.is_some()), (0, true));
-        click(&mut app, window, ButtonState::Released);
-        app.update();
-        app.update();
-        assert_eq!([count::<Looks>(&mut app), count::<FuseLabel>(&mut app)], [1, 1]);
+    fn physics(app: &App) -> &Physics {
+        &app.world().resource::<Shown>().world
+    }
+
+    fn grenades(app: &App) -> usize {
+        physics(app).bodies().iter().filter(|b| b.worm().is_none()).count()
+    }
+
+    /// The entities are those of the bodies.
+    fn assert_synced(app: &mut App) {
+        let mut shown: Vec<u32> = app.world_mut().query::<&Looks>().iter(app.world()).map(|l| l.body).collect();
+        shown.sort();
+        let bodies: Vec<u32> = physics(app).bodies().iter().map(|b| b.id).collect();
+        assert_eq!(shown, bodies);
+        assert_eq!(count::<Label>(app), bodies.len());
+    }
+
+    /// That the systems get along, and entities follow the world's bodies.
+    #[test]
+    fn needs_game_throws_are_shown_and_cleaned_up() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+
+        click(app, window, ButtonState::Pressed);
+        updates(app, 10);
+        assert_eq!((grenades(app), app.world().resource::<Play>().charge.is_some()), (0, true));
+        click(app, window, ButtonState::Released);
+        updates(app, 2);
+        assert_eq!(grenades(app), 1);
+        assert_synced(app);
         let mut effects = 0;
         for _ in 0..160 {
             app.update();
-            effects = effects.max(count::<Effect>(&mut app));
+            effects = effects.max(count::<Effect>(app));
         }
-        assert_eq!([count::<Looks>(&mut app), count::<FuseLabel>(&mut app)], [0, 0]);
+        assert_eq!(grenades(app), 0);
+        assert_synced(app);
         // Size 50: two rings of 8 puffs, blast, flash, pow.
         assert_eq!(effects, 19);
-        for _ in 0..70 {
-            app.update();
-        }
-        assert_eq!(count::<Effect>(&mut app), 0);
+        updates(app, 70);
+        assert_eq!(count::<Effect>(app), 0);
 
         // The map changes while one flies and another explodes.
-        click(&mut app, window, ButtonState::Pressed);
+        click(app, window, ButtonState::Pressed);
         app.update();
-        click(&mut app, window, ButtonState::Released);
+        click(app, window, ButtonState::Released);
         app.update();
-        key(&mut app, window, KeyCode::KeyE);
-        assert_eq!(count::<Looks>(&mut app), 1);
-        key(&mut app, window, KeyCode::KeyN);
+        key(app, window, KeyCode::KeyE);
+        assert_eq!(grenades(app), 1);
+        key(app, window, KeyCode::KeyN);
         app.update();
-        assert_eq!(count::<Looks>(&mut app), 0);
-        for _ in 0..100 {
+        assert_eq!(grenades(app), 0);
+        assert_synced(app);
+        updates(app, 100);
+        assert_eq!(count::<Effect>(app), 0);
+    }
+
+    fn selected(app: &App) -> &Body {
+        let id = app.world().resource::<Play>().selected;
+        physics(app).bodies().iter().find(|b| b.id == id).unwrap()
+    }
+
+    fn state(app: &App) -> State {
+        selected(app).worm().unwrap().state
+    }
+
+    #[test]
+    fn needs_game_worms_do_as_told() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        assert_eq!(physics(app).bodies().len(), WORMS as usize);
+        assert_synced(app);
+
+        let from = selected(app).at[0];
+        press(app, window, KeyCode::ArrowRight, ButtonState::Pressed);
+        updates(app, 5);
+        assert_eq!(state(app), State::Walking);
+        updates(app, 20);
+        press(app, window, KeyCode::ArrowRight, ButtonState::Released);
+        updates(app, 2);
+        assert_ne!(state(app), State::Walking);
+        assert!(selected(app).at[0] > from);
+
+        key(app, window, KeyCode::Enter);
+        assert_eq!(state(app), State::Crouching);
+        updates(app, 25);
+        assert_eq!(state(app), State::Jumping);
+        // Wherever it lands.
+        for _ in 0..1000 {
+            app.update();
+            if state(app) == State::Aiming {
+                break;
+            }
+        }
+
+        let hud = |app: &mut App| {
+            let mut query = app.world_mut().query::<(&Hud, &Visibility)>();
+            query.iter(app.world()).filter(|(_, v)| **v != Visibility::Hidden).count()
+        };
+        // By itself, once it stood for a while.
+        assert_eq!((state(app), hud(app)), (State::Aiming, 1));
+        press(app, window, KeyCode::Space, ButtonState::Pressed);
+        updates(app, 20);
+        assert_eq!(state(app), State::Charging);
+        // 20 * 0x369 / 0x1000 dots.
+        assert!((4..=6).contains(&hud(app)), "{}", hud(app));
+        press(app, window, KeyCode::Space, ButtonState::Released);
+        updates(app, 4);
+        assert_eq!(grenades(app), 1);
+        assert_synced(app);
+
+        // In flight.
+        key(app, window, KeyCode::KeyN);
+        updates(app, 2);
+        assert_eq!((grenades(app), physics(app).bodies().len()), (0, WORMS as usize));
+        assert_synced(app);
+        let first = selected(app).id;
+        key(app, window, KeyCode::Tab);
+        assert_ne!(selected(app).id, first);
+        for _ in 0..WORMS - 1 {
+            key(app, window, KeyCode::Tab);
+        }
+        assert_eq!(selected(app).id, first);
+    }
+
+    /// Every map has room for them.
+    #[test]
+    fn needs_game_all_maps_have_worms() {
+        let Some((mut app, window)) = app() else { return };
+        for map in 0..62 {
+            let bodies = physics(&app).bodies();
+            assert_eq!(bodies.len(), WORMS as usize, "{map}");
+            assert!(bodies.iter().all(|b| b.worm().unwrap().state != State::Falling), "{map}");
+            key(&mut app, window, KeyCode::KeyN);
             app.update();
         }
-        assert_eq!(count::<Effect>(&mut app), 0);
     }
 }

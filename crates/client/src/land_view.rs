@@ -1,6 +1,7 @@
-//! A map to throw grenades on. Hold left and pull: throw, F: fuse, G: bounce, E: explode at the cursor,
-//! 1..9 and 0: its size 10..90 and 100, N/P: map, T: theme, B: indestructible borders, R: reset, M: show the solid mask,
-//! right drag or arrows: pan, wheel: zoom.
+//! A map with worms on it. Arrows: walk, aim, Enter, Backspace: jump (again while crouching: back, backflip),
+//! Space: power, throw, 1..5: fuse, G: bounce, Tab: next worm, W: put it at the cursor. Hold left and pull: throw from
+//! nowhere, E: explode at the cursor, [ ]: its size, N/P: map, T: theme, B: indestructible borders, R: reset,
+//! M: show the solid mask, right drag: pan, wheel: zoom.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,20 +19,8 @@ use crate::view::{self, rgba};
 
 const TILE: i32 = 128;
 const MAX_ZOOM: f32 = 16.0;
-/// Physical pixels a second.
-const PAN: f32 = 1500.0;
-const SIZES: [(KeyCode, i32); 10] = [
-    (KeyCode::Digit1, 10),
-    (KeyCode::Digit2, 20),
-    (KeyCode::Digit3, 30),
-    (KeyCode::Digit4, 40),
-    (KeyCode::Digit5, 50),
-    (KeyCode::Digit6, 60),
-    (KeyCode::Digit7, 70),
-    (KeyCode::Digit8, 80),
-    (KeyCode::Digit9, 90),
-    (KeyCode::Digit0, 100),
-];
+/// How fast the camera follows: 1 / s.
+const FOLLOW: f32 = 6.0;
 
 /// What there is to show.
 #[derive(Resource)]
@@ -90,6 +79,8 @@ pub struct Controls {
     pub zoom: f32,
     /// World.
     center: Vec2,
+    /// Until it is panned.
+    pub follow: bool,
 }
 
 #[derive(Component)]
@@ -99,7 +90,7 @@ pub fn plugin(maps: Maps) -> impl Fn(&mut App) + Send + Sync + 'static {
     let maps = std::sync::Mutex::new(Some(maps));
     move |app| {
         app.insert_resource(maps.lock().unwrap().take().expect("the plugin is built once"))
-            .insert_resource(Controls { size: 50, mask: false, zoom: 0.0, center: Vec2::ZERO })
+            .insert_resource(Controls { size: 50, mask: false, zoom: 0.0, center: Vec2::ZERO, follow: true })
             .add_systems(Startup, |mut commands: Commands| {
                 commands.spawn(Camera2d);
             })
@@ -129,11 +120,10 @@ fn choose(keys: Res<ButtonInput<KeyCode>>, mut maps: ResMut<Maps>, mut controls:
             KeyCode::KeyT => maps.theme = step(maps.theme, 1, maps.themes.len()),
             KeyCode::KeyB => maps.borders = !maps.borders,
             KeyCode::KeyR => maps.set_changed(),
+            KeyCode::BracketLeft => controls.size = (controls.size - 10).max(10),
+            KeyCode::BracketRight => controls.size = (controls.size + 10).min(100),
             KeyCode::KeyM => controls.mask = !controls.mask,
             _ => {}
-        }
-        if let Some(&(_, size)) = SIZES.iter().find(|(k, _)| k == key) {
-            controls.size = size;
         }
     }
 }
@@ -144,6 +134,7 @@ fn show(
     art: Res<Art>,
     old: Query<Entity, With<MapRoot>>,
     mut images: ResMut<Assets<Image>>,
+    mut controls: ResMut<Controls>,
 ) {
     let (land, theme) = match maps.load() {
         Ok(loaded) => loaded,
@@ -197,42 +188,54 @@ fn show(
         }
     });
     // The water line is the map's bottom for now.
-    let world = Physics::new(land, art.shapes.clone(), map.y1, 0);
+    let mut world = Physics::new(land, art.shapes.clone(), map.y1, 0);
+    let play = Play::new(&mut world, &art.shapes);
     commands.insert_resource(Shown { world, tiles, dirty: vec![map] });
-    commands.insert_resource(Play::default());
+    commands.insert_resource(play);
+    controls.follow = true;
 }
 
 fn look(
     time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     scroll: Res<AccumulatedMouseScroll>,
     shown: Option<Res<Shown>>,
+    play: Option<Res<Play>>,
     window: Single<&Window>,
     mut camera: Single<(&mut Projection, &mut Transform), With<Camera2d>>,
     mut controls: ResMut<Controls>,
     mut dragged: Local<Option<Vec2>>,
     mut scrolled: Local<f32>,
 ) {
-    let Some(shown) = shown else { return };
+    let (Some(shown), Some(play)) = (shown, play) else { return };
+    let map = shown.world.land.bounds();
+    let size = Vec2::new(map.x1 as f32, map.y1 as f32);
     if controls.zoom == 0.0 {
-        let map = shown.world.land.bounds();
-        let size = Vec2::new(map.x1 as f32, map.y1 as f32);
         controls.zoom = (window.physical_size().as_vec2() / size).min_element().floor().clamp(1.0, MAX_ZOOM);
         controls.center = Vec2::new(size.x, -size.y) / 2.0;
     }
 
-    let axis = |plus, minus| keys.pressed(plus) as i32 as f32 - keys.pressed(minus) as i32 as f32;
-    let arrows = Vec2::new(axis(KeyCode::ArrowRight, KeyCode::ArrowLeft), axis(KeyCode::ArrowUp, KeyCode::ArrowDown));
-    let mut by = arrows * PAN * time.delta_secs();
+    let zoom = controls.zoom;
     let cursor = view::cursor(&window);
     let drag = cursor.filter(|_| buttons.pressed(MouseButton::Right));
     if let (Some(from), Some(to)) = (*dragged, drag) {
-        by += from - to;
+        controls.center += (from - to) / zoom;
+        controls.follow &= from == to;
     }
     *dragged = drag;
-    let zoom = controls.zoom;
-    controls.center += by / zoom;
+    if controls.follow
+        && let Some(at) = play.focus(&shown.world)
+    {
+        // Not past the map's sides and bottom; along an axis that fits not at all.
+        let half = window.physical_size().as_vec2() / zoom / 2.0;
+        let part = 1.0 - (-FOLLOW * time.delta_secs()).exp();
+        if 2.0 * half.x < size.x {
+            controls.center.x += (at.x.clamp(half.x, size.x - half.x) - controls.center.x) * part;
+        }
+        if 2.0 * half.y < size.y {
+            controls.center.y += (at.y.max(half.y - size.y) - controls.center.y) * part;
+        }
+    }
 
     *scrolled += match scroll.unit {
         MouseScrollUnit::Line => scroll.delta.y,
