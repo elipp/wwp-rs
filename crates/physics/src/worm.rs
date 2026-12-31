@@ -628,6 +628,13 @@ impl World {
         self.worm(i).armed = false;
     }
 
+    /// Another weapon, silently. 0x44f5d0.
+    pub(crate) fn rearm(&mut self, id: u32, weapon: Weapon) {
+        if let Some((_, worm)) = self.worms_mut().find(|w| w.0 == id) {
+            worm.weapon = weapon;
+        }
+    }
+
     pub(crate) fn worms_mut(&mut self) -> impl Iterator<Item = (u32, &mut Worm)> {
         self.bodies.iter_mut().filter_map(|b| match &mut b.kind {
             Kind::Worm(worm) => Some((b.id, worm)),
@@ -1032,6 +1039,7 @@ impl World {
 
     /// 0x4229d0.
     fn fire(&mut self, i: usize) {
+        self.fired = Some(self.worm(i).weapon);
         if !self.worm(i).weapon.row().aims() {
             self.put_down(i);
             return;

@@ -7,7 +7,7 @@ use physics::fixed::ONE;
 use physics::missile::Throw;
 use physics::shape::Shape;
 use physics::turn::{Game, Message, Scheme, Sudden};
-use physics::weapon::Weapon;
+use physics::weapon::{Stock, Weapon};
 use physics::world::{Event, Input, World};
 use physics::worm::{Act, HEALTH, State, Worm};
 
@@ -41,9 +41,9 @@ fn game(teams: &[&[i32]]) -> Game {
     game_at(quick(), 0, teams)
 }
 
-/// No hot-seat pause.
+/// No hot-seat pause, all weapons.
 fn quick() -> Scheme {
-    Scheme { hot_seat: 0, ..Scheme::default() }
+    Scheme { hot_seat: 0, stock: Stock::unlimited(), ..Scheme::default() }
 }
 
 fn body(game: &Game, id: u32) -> Option<&Body> {
@@ -503,7 +503,7 @@ fn a_changed_fuse_replaces_the_text() {
     });
     assert_eq!(phases, [0x9998, ONE, ONE]);
     act(&mut game, Act::Bounce(60));
-    assert_eq!(game.text(), Some((Message::Weapon { weapon: Weapon::Grenade, fuse: 5000, bounce: 60 }, 0)));
+    assert_eq!(game.text(), Some((Message::Weapon { weapon: Weapon::Grenade, left: Stock::UNLIMITED, fuse: 5000, bounce: 60 }, 0)));
     assert_eq!(until(&mut game, 100, |g| g.text().is_none()), 55);
     // The same again shows, too.
     act(&mut game, Act::Bounce(60));
@@ -548,13 +548,13 @@ fn the_text_is_the_weapons() {
     assert_eq!((worm(&game, id).fuse, worm(&game, id).bounce, game.text()), (5000, 60, None));
     for weapon in [Weapon::Bazooka, Weapon::Grenade] {
         act(&mut game, Act::Choose(weapon));
-        assert_eq!(game.text(), Some((Message::Weapon { weapon, fuse: 5000, bounce: 60 }, 0)));
+        assert_eq!(game.text(), Some((Message::Weapon { weapon, left: Stock::UNLIMITED, fuse: 5000, bounce: 60 }, 0)));
     }
     until(&mut game, 100, |g| g.text().is_none());
     // By the weapon it has by then.
     let inputs = [Act::Choose(Weapon::Bazooka), Act::Choose(Weapon::Grenade), Act::Fuse(2000)];
     game.tick(&inputs.map(|act| Input::Worm { id, act }));
-    assert_eq!(game.text(), Some((Message::Weapon { weapon: Weapon::Grenade, fuse: 2000, bounce: 60 }, 0)));
+    assert_eq!(game.text(), Some((Message::Weapon { weapon: Weapon::Grenade, left: Stock::UNLIMITED, fuse: 2000, bounce: 60 }, 0)));
     until(&mut game, 100, |g| g.text().is_none());
 
     // Not after the shot, which is far from it.
@@ -939,4 +939,37 @@ fn what_is_laid_is_not_aimed() {
     until(&mut game, 3000, |g| g.active().is_none());
     assert_eq!(worm(&game, id).anim.id, 0x55a);
     until(&mut game, 25, |g| worm(g, id).anim.id == 0xc4);
+}
+
+/// A shotgun's two pulls are one, so is a rope's whole swing; what is used up can't be chosen and is not in hand the next turn.
+#[test]
+fn weapons_run_out() {
+    let stock = Stock::unlimited().with(Weapon::Shotgun, 1).with(Weapon::Dynamite, 0).with(Weapon::Mortar, 2);
+    let mut game = game_at(Scheme { stock, ..quick() }, 0, &[&[200], &[1700]]);
+    let id = begin(&mut game);
+    let team = game.active().unwrap().team;
+    let left = |game: &Game, weapon| game.teams[team].stock.of(weapon);
+    act(&mut game, Act::Choose(Weapon::Dynamite));
+    assert_eq!((worm(&game, id).weapon, game.text().is_some_and(|t| matches!(t.0, Message::Weapon { .. }))), (Weapon::Bazooka, false));
+    act(&mut game, Act::Choose(Weapon::Mortar));
+    assert!(matches!(game.text(), Some((Message::Weapon { left: 2, .. }, _))));
+    act(&mut game, Act::Choose(Weapon::Shotgun));
+    assert!(game.choosing().is_some());
+    for _ in 0..50 {
+        game.tick(&[]);
+    }
+    act(&mut game, Act::Fire);
+    // The other one is hit: until that is settled.
+    for _ in 0..500 {
+        game.tick(&[]);
+    }
+    assert_eq!((left(&game, Weapon::Shotgun), game.choosing()), (1, None));
+    act(&mut game, Act::Fire);
+    until(&mut game, 400, |g| g.retreat() > 0);
+    assert_eq!((left(&game, Weapon::Shotgun), left(&game, Weapon::Mortar)), (0, 2));
+    assert_eq!(game.teams[1 - team].stock, stock);
+    while game.active().is_none_or(|a| a.worm != id || worm(&game, id).weapon == Weapon::Shotgun) {
+        game.tick(&[]);
+    }
+    assert_eq!(worm(&game, id).weapon, Weapon::Bazooka);
 }

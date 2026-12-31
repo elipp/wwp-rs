@@ -2,7 +2,7 @@
 //! F1: bazooka, mortar, F2: grenade, cluster bomb, banana bomb (again: the next one), Space: power, fire, 1..5: fuse, G: bounce, Tab: next worm (if the scheme lets it),
 //! W: put it at the cursor. Hold left and pull: throw from nowhere, E: explode at the cursor, [ ]: its size, N/P: map, T: theme, B: indestructible
 //! borders, R: new round,
-//! M: show the solid mask, right drag: pan, wheel: zoom.
+//! M: show the solid mask, right: weapons, middle drag: pan, wheel: zoom.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use physics::world::World as Physics;
 
 use crate::play::{self, Art, Play};
 use crate::view::{self, rgba};
-use crate::{hud, rope, water, weapon_box};
+use crate::{hud, rope, water, weapon_box, weapon_panel};
 
 const TILE: i32 = 128;
 const MAX_ZOOM: f32 = 16.0;
@@ -106,7 +106,7 @@ pub fn plugin(maps: Maps) -> impl Fn(&mut App) + Send + Sync + 'static {
                     choose,
                     show.run_if(resource_changed::<Maps>),
                     look,
-                    (play::happen, upload, play::sync, rope::draw, weapon_box::draw, play::point, water::flow, hud::update, hud::line).run_if(resource_exists::<Shown>).chain(),
+                    (play::happen, upload, play::sync, rope::draw, weapon_box::draw, play::point, water::flow, hud::update, hud::line, weapon_panel::draw).run_if(resource_exists::<Shown>).chain(),
                     title,
                 )
                     .chain(),
@@ -223,7 +223,7 @@ fn look(
 
     let zoom = controls.zoom;
     let cursor = view::cursor(&window);
-    let drag = cursor.filter(|_| buttons.pressed(MouseButton::Right));
+    let drag = cursor.filter(|_| buttons.pressed(MouseButton::Middle));
     if let (Some(from), Some(to)) = (*dragged, drag) {
         controls.center += (from - to) / zoom;
         controls.follow &= from == to;

@@ -21,12 +21,13 @@ use physics::fixed::{ONE, cos, div, mul, sin};
 use physics::missile::Throw;
 use physics::shape::{self, Shape};
 use physics::turn::{Game, Scheme};
-use physics::weapon::{Faces, Weapon};
+use physics::weapon::{Faces, Stock, Weapon};
 use physics::world::{Event, GRAVITY, Impact, Input, World as Physics};
 use physics::worm::{Act, HEALTH, State, Worm};
 
 use crate::land_view::{Controls, Shown};
 use crate::weapon_box::{self, Grow};
+use crate::weapon_panel::{self, Panel};
 use crate::{hud, rope, view, water};
 
 /// Indices in `mainspr.bnk`: the engine's ids less 2.
@@ -85,13 +86,16 @@ pub const TEAMS: usize = 2;
 pub const COLORS: [[u8; 4]; TEAMS] = [[255, 64, 64, 255], [96, 128, 255, 255]];
 /// As in `Play::held`.
 const ARROWS: [KeyCode; 4] = [KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::ArrowUp, KeyCode::ArrowDown];
-/// Pressed again: the next one.
-const WEAPONS: [(KeyCode, &[Weapon]); 5] = [
-    (KeyCode::F1, &[Weapon::Bazooka, Weapon::Mortar]),
-    (KeyCode::F2, &[Weapon::Grenade, Weapon::ClusterBomb, Weapon::BananaBomb]),
-    (KeyCode::F3, &[Weapon::Shotgun, Weapon::Handgun, Weapon::Uzi, Weapon::Minigun]),
-    (KeyCode::F4, &[Weapon::NinjaRope]),
-    (KeyCode::F5, &[Weapon::Dynamite, Weapon::Mine]),
+/// The panel's rows from 1 on; pressed again: the next one. 0x4518d0.
+const WEAPONS: [KeyCode; 8] = [
+    KeyCode::F1,
+    KeyCode::F2,
+    KeyCode::F3,
+    KeyCode::F4,
+    KeyCode::F5,
+    KeyCode::F6,
+    KeyCode::F7,
+    KeyCode::F8,
 ];
 const FUSES: [KeyCode; 5] = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5];
 const WHITE: [u8; 4] = [255; 4];
@@ -124,6 +128,7 @@ pub struct Files {
     pub hud: hud::Files,
     pub waves: water::Files,
     icons: Img,
+    panel: weapon_panel::Files,
 }
 
 pub fn load() -> io::Result<Files> {
@@ -140,6 +145,7 @@ pub fn load() -> io::Result<Files> {
         hud: hud::load(&gfx)?,
         waves: water::load(&water)?,
         icons: img::parse(gfx.get("iconhi.img")?)?,
+        panel: weapon_panel::load(&gfx)?,
     };
     if files.main.anims.len() <= POWER || files.water.anims.len() <= SUNK_DYNAMITE || files.icons.pixels.height < Weapon::NinjaRope as usize * weapon_box::ICON {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "sprites are missing"));
@@ -192,7 +198,7 @@ pub struct Art {
     mines: [Reel; 2],
     fizzle: Reel,
     /// By team.
-    pointers: Vec<Reel>,
+    pub pointers: Vec<Reel>,
     white: Font,
     trail: Reel,
     pow: Vec<Reel>,
@@ -298,7 +304,9 @@ fn aims(worm: &Worm) -> bool {
 /// A round on a new map, worms of the teams in turn: not the game's places.
 pub fn game(mut world: Physics, shapes: &[Shape]) -> Game {
     let width = world.land.bounds().x1;
-    let scheme = Scheme::default();
+    // Not the scheme's: there are no crates to find these in.
+    let stock = Stock::default().with(Weapon::BananaBomb, 1).with(Weapon::Minigun, 1);
+    let scheme = Scheme { stock, ..Scheme::default() };
     // Before the teams, as their tasks are; halfway between two worms.
     for n in 0..scheme.mines {
         let middle = width * (2 * n + 1) / (2 * scheme.mines);
@@ -445,9 +453,9 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
     let files = Mutex::new(Some(files));
     move |app| {
         let files = files.lock().unwrap().take().expect("the plugin is built once");
-        let Files { shapes, main, water, fonts, teams, hud, waves, icons } = files;
+        let Files { shapes, main, water, fonts, teams, hud, waves, icons, panel } = files;
         let files = Banks { shapes, main, water, fonts, teams };
-        app.add_plugins((hud::plugin(hud), water::plugin(waves), rope::plugin, weapon_box::plugin(icons)));
+        app.add_plugins((hud::plugin(hud), water::plugin(waves), rope::plugin, weapon_box::plugin(icons), weapon_panel::plugin(panel)));
         app.insert_resource(Time::<Fixed>::from_hz(50.0))
             .insert_resource(Arm { weapon: Weapon::Bazooka, fuse: 3, bounce: 30 })
             .init_resource::<Dice>()
@@ -469,10 +477,13 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
             })
             .add_systems(
                 RunFixedMainLoop,
-                aim.in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop).run_if(resource_exists::<Shown>),
+                (weapon_panel::control, aim)
+                    .chain()
+                    .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
+                    .run_if(resource_exists::<Shown>),
             )
             // `effects` is the only one to despawn `Effect`s; `trail` spawns them before it, `happen` in `Update`.
-            .add_systems(FixedUpdate, ((tick, trail).chain().run_if(resource_exists::<Shown>), effects).chain());
+            .add_systems(FixedUpdate, ((tick, trail, weapon_panel::tick).chain().run_if(resource_exists::<Shown>), effects).chain());
         // `happen` and `sync` are in `land_view`'s chain.
     }
 }
@@ -605,12 +616,20 @@ fn aim(
     mut controls: ResMut<Controls>,
     mut arm: ResMut<Arm>,
     mut play: ResMut<Play>,
+    mut panel: ResMut<Panel>,
 ) {
-    for (key, row) in WEAPONS {
+    let mut chosen = panel.picked.take();
+    let stock = shown.game.active().map_or(Stock::unlimited(), |a| shown.game.teams[a.team].stock);
+    for (i, key) in WEAPONS.into_iter().enumerate() {
         if keys.just_pressed(key) {
+            let row: Vec<_> = stock.row(i + 1).collect();
             let next = row.iter().position(|&w| w == arm.weapon).map_or(0, |i| (i + 1) % row.len());
-            arm.weapon = row[next];
+            chosen = row.get(next).copied().or(chosen);
         }
+    }
+    if let Some(weapon) = chosen {
+        arm.weapon = weapon;
+        panel.close();
     }
     for (i, key) in FUSES.into_iter().enumerate() {
         if keys.just_pressed(key) {
@@ -625,11 +644,11 @@ fn aim(
         if keys.just_pressed(KeyCode::KeyE) {
             play.inputs.push(Input::Explode { at: to_game(at), size: controls.size });
         }
-        if buttons.just_pressed(MouseButton::Left) && arm.weapon.row().shell().is_some() {
+        if buttons.just_pressed(MouseButton::Left) && !panel.takes_input && arm.weapon.row().shell().is_some() {
             play.charge = Some(Charge { from: at, to: at, power: 0, released: false });
         }
     }
-    command(&keys, cursor, &arm, &shown.game, &mut controls, &mut play);
+    command(&keys, cursor, &arm, chosen, panel.takes_input, &shown.game, &mut controls, &mut play);
     if let Some(charge) = &mut play.charge {
         charge.to = cursor.unwrap_or(charge.to);
         charge.released |= !buttons.pressed(MouseButton::Left);
@@ -641,19 +660,23 @@ fn command(
     keys: &ButtonInput<KeyCode>,
     cursor: Option<Vec2>,
     arm: &Arm,
+    chosen: Option<Weapon>,
+    // The panel is up: only what sets the weapon.
+    busy: bool,
     game: &Game,
     controls: &mut Controls,
     play: &mut Play,
 ) {
-    if keys.just_pressed(KeyCode::Tab)
+    if !busy
+        && keys.just_pressed(KeyCode::Tab)
         && let Some(id) = game.switch()
     {
         play.inputs.push(Input::Select(id));
         controls.follow = true;
     }
     let mut acts = Vec::new();
-    if keys.any_just_pressed(WEAPONS.map(|w| w.0)) {
-        acts.push(Act::Choose(arm.weapon));
+    if let Some(weapon) = chosen {
+        acts.push(Act::Choose(weapon));
     }
     if keys.any_just_pressed(FUSES) {
         acts.push(Act::Fuse(arm.fuse * 1000));
@@ -665,17 +688,17 @@ fn command(
     let active = game.active().map(|a| a.worm);
     let worm = game.world.bodies().iter().find(|b| Some(b.id) == active).and_then(Body::worm);
     let hangs = worm.is_some_and(|w| w.state == State::Hanging);
-    if keys.just_pressed(KeyCode::Enter) {
+    if !busy && keys.just_pressed(KeyCode::Enter) {
         if hangs {
             acts.extend([Act::Fire, Act::Release]);
         } else {
             acts.push(Act::Jump);
         }
     }
-    if keys.just_pressed(KeyCode::Backspace) {
+    if !busy && keys.just_pressed(KeyCode::Backspace) {
         acts.push(Act::JumpUp);
     }
-    if keys.just_pressed(KeyCode::Space) {
+    if !busy && keys.just_pressed(KeyCode::Space) {
         acts.push(if hangs { Act::Jump } else { Act::Fire });
     }
     if keys.just_released(KeyCode::Space) {
@@ -686,8 +709,8 @@ fn command(
     {
         acts.push(Act::Place(to_game(at)));
     }
-    play.held = ARROWS.map(|key| keys.pressed(key));
-    let tapped = ARROWS.map(|key| keys.just_pressed(key));
+    play.held = ARROWS.map(|key| !busy && keys.pressed(key));
+    let tapped = ARROWS.map(|key| !busy && keys.just_pressed(key));
     for (old, new) in play.tapped.iter_mut().zip(tapped) {
         *old |= new;
     }
@@ -1322,7 +1345,7 @@ mod tests {
         for (code, fuse, bounce) in [(KeyCode::Digit5, 5000, 30), (KeyCode::KeyG, 5000, 60)] {
             key(app, window, code);
             updates(app, 3);
-            assert_eq!(game(app).text().unwrap().0, Message::Weapon { weapon: Weapon::Grenade, fuse, bounce });
+            assert_eq!(game(app).text().unwrap().0, Message::Weapon { weapon: Weapon::Grenade, left: Stock::UNLIMITED, fuse, bounce });
             assert!(line(app));
         }
         updates(app, 60);
@@ -1440,7 +1463,7 @@ mod tests {
         while game(app).active().is_none() {
             app.update();
         }
-        let row = WEAPONS[2].1;
+        let row = [Weapon::Shotgun, Weapon::Handgun, Weapon::Uzi, Weapon::Minigun];
         for &weapon in row.iter().chain(&row[..3]) {
             key(app, window, KeyCode::F3);
             updates(app, 2);
@@ -1539,7 +1562,7 @@ mod tests {
         selected(app).id
     }
 
-    /// F4: shot up in a cave, held, reeled, let go; the line and hook are there just then.
+    /// F8: shot up in a cave, held, reeled, let go; the line and hook are there just then.
     #[test]
     fn needs_game_the_rope_is_shown() {
         let Some((mut app, window)) = app() else { return };
@@ -1554,7 +1577,7 @@ mod tests {
             assert_eq!(*hook.single(app.world()).unwrap() != Visibility::Hidden, line);
             line
         };
-        key(app, window, KeyCode::F4);
+        key(app, window, KeyCode::F8);
         updates(app, 2);
         assert_eq!((selected(app).worm().unwrap().weapon, shown(app)), (Weapon::NinjaRope, false));
         // Under a ceiling 60 to 200 px up.
@@ -1613,7 +1636,7 @@ mod tests {
         updates(app, 15);
         let (size, by) = boxed(app).unwrap();
         assert!(size == 30.0 && by.distance(Vec2::new(20.0 * selected(app).worm().unwrap().facing as f32, 28.0)) < 20.0, "{by}");
-        key(app, window, KeyCode::F4);
+        key(app, window, KeyCode::F8);
         updates(app, 2);
         // Swapped on the rope: Enter fires (the rope: nothing), Space lets go, then shoots again.
         key(app, window, KeyCode::Enter);
@@ -1796,5 +1819,88 @@ mod tests {
             key(&mut app, window, KeyCode::KeyN);
             app.update();
         }
+    }
+
+    /// Up by a right click with what is left, steered by keys and mouse, away by a pick or another right click; the worm gets
+    /// none of it.
+    #[test]
+    fn needs_game_the_weapon_panel_is_used() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        let panel = |app: &App| {
+            let panel = app.world().resource::<Panel>();
+            (panel.is_up(), panel.pointed())
+        };
+        let click = |app: &mut App, button| {
+            for state in [ButtonState::Pressed, ButtonState::Released] {
+                app.world_mut().write_message(MouseButtonInput { button, state, window });
+                app.update();
+            }
+        };
+        let hidden = |app: &mut App| {
+            let mut query = app.world_mut().query_filtered::<&Visibility, With<weapon_panel::Quad>>();
+            *query.single(app.world()).unwrap() == Visibility::Hidden
+        };
+        assert!(!panel(app).0 && hidden(app));
+        let id = selected_when_begun(app);
+        updates(app, 100);
+        let at = selected(app).at;
+        click(app, MouseButton::Right);
+        assert_eq!((panel(app), hidden(app)), ((true, Some(Weapon::Bazooka)), false));
+        let weapons = app.world().resource::<Panel>().weapons();
+        assert_eq!(weapons.iter().map(Vec::len).collect::<Vec<_>>(), [2, 3, 4, 2, 1]);
+        let free = |app: &mut App| app.world_mut().query::<&bevy::window::CursorOptions>().single(app.world()).unwrap().visible;
+        assert!(!free(app));
+
+        // One cell with each press, not past the last row.
+        for (code, weapon) in [
+            (KeyCode::ArrowRight, Some(Weapon::Mortar)),
+            (KeyCode::ArrowDown, Some(Weapon::ClusterBomb)),
+            (KeyCode::ArrowRight, Some(Weapon::BananaBomb)),
+            (KeyCode::ArrowRight, None),
+            (KeyCode::ArrowLeft, Some(Weapon::BananaBomb)),
+            (KeyCode::ArrowUp, None),
+            (KeyCode::ArrowUp, None),
+        ] {
+            press(app, window, code, ButtonState::Pressed);
+            updates(app, 3);
+            press(app, window, code, ButtonState::Released);
+            updates(app, 15);
+            assert_eq!(panel(app), (true, weapon), "{code:?}");
+        }
+        // An empty cell: nothing.
+        click(app, MouseButton::Left);
+        assert!(panel(app).0);
+        let move_by = |app: &mut App, x: f32, y: f32| {
+            app.world_mut().write_message(bevy::input::mouse::MouseMotion { delta: Vec2::new(x, y) });
+            app.update();
+        };
+        move_by(app, -1000.0, 1000.0);
+        assert_eq!(panel(app).1, Some(Weapon::NinjaRope));
+        move_by(app, 0.0, -1000.0);
+        // Two physical px to one of the panel's.
+        move_by(app, 2.0 * 70.0, 0.0);
+        assert_eq!(panel(app).1, Some(Weapon::Mortar));
+        key(app, window, KeyCode::Space);
+        updates(app, 2);
+        assert_eq!((selected(app).id, selected(app).at, state(app)), (id, at, State::Aiming));
+        assert_eq!(selected(app).worm().unwrap().weapon, Weapon::Mortar);
+        assert!(!panel(app).0 && free(app) && !hidden(app));
+        updates(app, 20);
+        assert!(hidden(app) && app.world().resource::<Panel>().is_out());
+
+        click(app, MouseButton::Right);
+        assert!(panel(app).0);
+        click(app, MouseButton::Right);
+        assert!(!panel(app).0);
+        // Away with the turn's shot.
+        click(app, MouseButton::Right);
+        key(app, window, KeyCode::F2);
+        updates(app, 2);
+        assert_eq!((panel(app).0, selected(app).worm().unwrap().weapon), (false, Weapon::Grenade));
+        key(app, window, KeyCode::Space);
+        updates(app, 5);
+        click(app, MouseButton::Right);
+        assert!(!panel(app).0);
     }
 }

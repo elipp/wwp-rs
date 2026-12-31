@@ -118,6 +118,8 @@ pub struct World {
     pub(crate) shot: bool,
     /// The rope held in this tick: shots left. 0x41dcd0.
     pub(crate) held: Option<i32>,
+    /// What the active worm fired in this tick; the rope: at its first hold. Message 0x4a.
+    pub(crate) fired: Option<Weapon>,
     pub gravity: i32,
     pub wind: i32,
     tick: i32,
@@ -147,6 +149,7 @@ impl World {
             busy: 0,
             shot: false,
             held: None,
+            fired: None,
             gravity: GRAVITY,
             wind: 0,
             tick: 0,

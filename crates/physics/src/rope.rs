@@ -4,6 +4,7 @@
 use crate::body::Body;
 use crate::fixed::{ONE, atan2, cos, div, mul, normalize, sin};
 use crate::missile::thrown;
+use crate::weapon::Weapon;
 use crate::world::{Other, World};
 use crate::worm::{State, Worm};
 
@@ -304,8 +305,11 @@ impl World {
                 self.set_state(i, State::Hanging);
                 let worm = self.worm(i);
                 worm.hook.shots -= (worm.hook.shots > 0) as i32;
-                worm.hook.used = true;
+                let first = !std::mem::replace(&mut worm.hook.used, true);
                 let left = worm.hook.shots;
+                if first {
+                    self.fired = Some(Weapon::NinjaRope);
+                }
                 self.held = (self.line.shots > 0).then_some(left);
                 return;
             }
@@ -344,6 +348,7 @@ impl World {
         let ahead = weapon.row().ahead;
         let start = [at[0] + way[0] * ahead, at[1] + way[1] * ahead];
         self.launch(thrown(weapon, start, way, power, fuse, bounce, Some(team)));
+        self.fired = Some(weapon);
         self.shot = true;
     }
 }

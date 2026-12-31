@@ -11,6 +11,7 @@ mod view;
 mod viewer;
 mod water;
 mod weapon_box;
+mod weapon_panel;
 
 use std::io;
 

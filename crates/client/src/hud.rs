@@ -207,9 +207,12 @@ pub fn name(weapon: Weapon) -> &'static str {
     }
 }
 
-/// `fuse`, `bounce`: the worm's; only shown if the weapon takes them. 0x415a60.
-fn weapon(weapon: Weapon, fuse: i32, bounce: i32) -> String {
+/// `left`: see `Stock::of`; `fuse`, `bounce`: the worm's; only shown if the weapon takes them. 0x415a60.
+fn weapon(weapon: Weapon, left: i32, fuse: i32, bounce: i32) -> String {
     let mut text = name(weapon).to_string();
+    if left > 0 {
+        text += &format!(" ({left})");
+    }
     if weapon.row().takes_fuse() {
         text += &format!(", {} Sec", fuse / 1000);
     }
@@ -229,25 +232,30 @@ fn shots(left: i32) -> String {
 }
 
 /// The window in the HUD's pixels.
-struct Screen {
+pub struct Screen {
     physical: Vec2,
     /// Physical pixels to one of the HUD's.
     zoom: f32,
-    size: Vec2,
+    pub size: Vec2,
     camera: Vec2,
     world_zoom: f32,
 }
 
 impl Screen {
-    fn new(window: &Window, camera: &Transform, controls: &Controls) -> Self {
+    /// Physical pixels to one of the HUD's.
+    pub fn zoom(window: &Window) -> f32 {
+        (window.physical_size().as_vec2() / Vec2::new(640.0, 480.0)).min_element().floor().max(1.0)
+    }
+
+    pub fn new(window: &Window, camera: &Transform, controls: &Controls) -> Self {
         let physical = window.physical_size().as_vec2();
-        let zoom = (physical / Vec2::new(640.0, 480.0)).min_element().floor().max(1.0);
+        let zoom = Self::zoom(window);
         let size = (physical / zoom).floor();
         Self { physical, zoom, size, camera: camera.translation.truncate(), world_zoom: controls.zoom }
     }
 
     /// Top left at `at`, y down.
-    fn place(&self, at: Vec2, z: f32) -> Transform {
+    pub fn place(&self, at: Vec2, z: f32) -> Transform {
         let from_center = at.floor() * self.zoom - self.physical / 2.0;
         let world = self.camera + Vec2::new(from_center.x, -from_center.y) / self.world_zoom;
         let scale = Vec2::splat(self.zoom / self.world_zoom).extend(1.0);
@@ -276,7 +284,7 @@ pub fn line(
     };
     let (team, text) = match message {
         Message::Turn { team, .. } => (Some(team), format!("{}'s turn", NAMES[team])),
-        Message::Weapon { weapon: which, fuse, bounce } => (None, weapon(which, fuse, bounce)),
+        Message::Weapon { weapon: which, left, fuse, bounce } => (None, weapon(which, left, fuse, bounce)),
         Message::Shots { team, left } => (Some(team), shots(left)),
         Message::SuddenDeath => (None, "Sudden death!".into()),
         Message::Won(team) => (Some(team), format!("{} wins!", NAMES[team])),

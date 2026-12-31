@@ -455,6 +455,25 @@ impl Weapon {
         Weapon::NinjaRope,
     ];
 
+    /// The weapon panel's row and F key; in it they are by number. +0x04, 0x4305d0.
+    pub fn panel(self) -> usize {
+        match self as usize {
+            1..=5 => 1,
+            6..=10 => 2,
+            11..=15 => 3,
+            16..=20 => 4,
+            21..=26 => 5,
+            27..=31 => 6,
+            32..=36 => 7,
+            _ => 8,
+        }
+    }
+
+    /// A turn may start with it unasked. +0x08.
+    fn usual(self) -> bool {
+        !matches!(self, Weapon::BananaBomb | Weapon::Minigun | Weapon::Dynamite | Weapon::Mine)
+    }
+
     pub fn row(self) -> &'static Row {
         match self {
             Weapon::Bazooka => &BAZOOKA,
@@ -470,5 +489,66 @@ impl Weapon {
             Weapon::Mine => &MINE,
             Weapon::NinjaRope => &NINJA_ROPE,
         }
+    }
+}
+
+/// What a team has left of each. Records + 0x212c.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stock([i32; Weapon::ALL.len()]);
+
+impl Stock {
+    pub const UNLIMITED: i32 = -1;
+
+    pub fn unlimited() -> Self {
+        Self([Self::UNLIMITED; Weapon::ALL.len()])
+    }
+
+    fn index(weapon: Weapon) -> usize {
+        Weapon::ALL.iter().position(|&w| w == weapon).expect("all are in it")
+    }
+
+    /// `UNLIMITED`, else how many. 0x426530.
+    pub fn of(&self, weapon: Weapon) -> i32 {
+        self.0[Self::index(weapon)]
+    }
+
+    pub fn has(&self, weapon: Weapon) -> bool {
+        self.of(weapon) != 0
+    }
+
+    pub fn with(mut self, weapon: Weapon, count: i32) -> Self {
+        self.0[Self::index(weapon)] = count;
+        self
+    }
+
+    /// 0x426680.
+    pub(crate) fn spend(&mut self, weapon: Weapon) {
+        let left = &mut self.0[Self::index(weapon)];
+        *left -= (*left > 0) as i32;
+    }
+
+    /// Of a row of the panel, by number. 0x451870.
+    pub fn row(&self, panel: usize) -> impl Iterator<Item = Weapon> {
+        Weapon::ALL.into_iter().filter(move |&w| w.panel() == panel && self.has(w))
+    }
+
+    /// Instead of one that is used up. 0x44e100.
+    pub(crate) fn first(&self) -> Option<Weapon> {
+        let has = || Weapon::ALL.into_iter().filter(|&w| self.has(w));
+        has().find(|w| w.usual()).or(has().next())
+    }
+}
+
+/// `w2.exe`'s resource 195.
+impl Default for Stock {
+    fn default() -> Self {
+        Self::unlimited()
+            .with(Weapon::Mortar, 5)
+            .with(Weapon::ClusterBomb, 3)
+            .with(Weapon::BananaBomb, 0)
+            .with(Weapon::Minigun, 0)
+            .with(Weapon::Dynamite, 1)
+            .with(Weapon::Mine, 2)
+            .with(Weapon::NinjaRope, 5)
     }
 }

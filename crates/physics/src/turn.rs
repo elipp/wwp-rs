@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use crate::body::{Body, Kind};
 use crate::fixed::ONE;
 use crate::missile::TICK_MS;
-use crate::weapon::Weapon;
+use crate::weapon::{Stock, Weapon};
 use crate::world::{Event, Input, World};
 use crate::worm::{Act, FALL_DAMAGE, HEALTH, State, Worm};
 
@@ -56,6 +56,8 @@ pub struct Scheme {
     pub round: i32,
     /// Percent.
     pub wind: i32,
+    /// Each team's at the start.
+    pub stock: Stock,
 }
 
 impl Default for Scheme {
@@ -77,6 +79,7 @@ impl Default for Scheme {
             turn: 45,
             round: 15 * 60,
             wind: 100,
+            stock: Stock::default(),
         }
     }
 }
@@ -97,6 +100,7 @@ pub struct Team {
     last: Option<usize>,
     /// What its bar shows; runs after `health`.
     pub shown: i32,
+    pub stock: Stock,
 }
 
 impl Team {
@@ -115,8 +119,8 @@ impl Team {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Message {
     Turn { team: usize, worm: u32 },
-    /// ms, percent: the worm's, whether or not the weapon's row has its own. 0x415a60.
-    Weapon { weapon: Weapon, fuse: i32, bounce: i32 },
+    /// ms, percent: the worm's, whether or not the weapon's row has its own; `left`: see `Stock::of`. 0x415a60.
+    Weapon { weapon: Weapon, left: i32, fuse: i32, bounce: i32 },
     /// The ninja rope's shots left, at each hold. 0x41dcd0.
     Shots { team: usize, left: i32 },
     SuddenDeath,
@@ -211,6 +215,8 @@ pub struct Game {
     acted: bool,
     /// +0x16c.
     shot: bool,
+    /// Fired, but not yet taken from the stock: once its last pull is out or the turn ends. `Task_Team` +0x48.
+    unspent: Option<Weapon>,
     /// Only the team's missiles are waited for. +0x168.
     retreated: bool,
     /// +0x148.
@@ -261,7 +267,7 @@ impl Game {
             .enumerate()
             .map(|(ally, ids)| {
                 let worms: Vec<_> = ids.iter().map(|&id| Record { id, health: scheme.health, gone: false }).collect();
-                Team { ally, last: None, shown: worms.iter().map(|w| w.health).sum(), worms }
+                Team { ally, last: None, shown: worms.iter().map(|w| w.health).sum(), worms, stock: scheme.stock }
             })
             .collect();
         Self {
@@ -274,6 +280,7 @@ impl Game {
             pause: 0,
             acted: false,
             shot: false,
+            unspent: None,
             retreated: false,
             paused: false,
             turn_over: true,
@@ -371,6 +378,11 @@ impl Game {
                     if !active || !self.body(id).is_some_and(|(_, w)| w.control) {
                         continue;
                     }
+                    if let Act::Choose(weapon) = act
+                        && !self.active.is_some_and(|a| self.teams[a.team].stock.has(weapon))
+                    {
+                        continue;
+                    }
                     if let Some((_, worm)) = self.body(id).filter(|(_, w)| w.sets()) {
                         if let Act::Choose(weapon) = act
                             && worm.chooses()
@@ -403,6 +415,7 @@ impl Game {
                         active.worm = id;
                         let team = &mut self.teams[active.team];
                         team.last = team.worms.iter().position(|w| w.id == id);
+                        self.rearm();
                     }
                 }
             }
@@ -411,17 +424,52 @@ impl Game {
         let events = self.world.tick(&passed);
         // 0x418920, 0x4189b0: also if it was so before.
         if let Some((_, worm)) = set.and_then(|id| self.body(id)) {
-            let weapon = Message::Weapon { weapon: worm.weapon, fuse: worm.fuse, bounce: worm.bounce };
+            let left = self.active.map_or(Stock::UNLIMITED, |a| self.teams[a.team].stock.of(worm.weapon));
+            let weapon = Message::Weapon { weapon: worm.weapon, left, fuse: worm.fuse, bounce: worm.bounce };
             self.texts.replace(weapon);
         }
         if let (Some(left), Some(active)) = (self.world.held.take(), self.active) {
             self.texts.replace(Message::Shots { team: active.team, left });
+        }
+        if let Some(weapon) = self.world.fired.take() {
+            self.unspent = Some(weapon);
+            // It is not the turn's shot.
+            if weapon == Weapon::NinjaRope {
+                self.spend();
+                self.rearm();
+            }
+        }
+        if self.world.shot {
+            self.spend();
         }
         self.record();
         self.slide_bars();
         self.texts.update();
         self.update();
         events
+    }
+
+    /// 0x44f290.
+    fn spend(&mut self) {
+        if let (Some(weapon), Some(active)) = (self.unspent.take(), self.active) {
+            self.teams[active.team].stock.spend(weapon);
+        }
+    }
+
+    /// If the active worm has none left of its weapon. 0x44f5d0.
+    fn rearm(&mut self) {
+        let Some(Active { team, worm }) = self.active else { return };
+        let stock = self.teams[team].stock;
+        if self.body(worm).is_some_and(|(_, w)| !stock.has(w.weapon))
+            && let Some(weapon) = stock.first()
+        {
+            self.world.rearm(worm, weapon);
+        }
+    }
+
+    /// The active team's weapon panel may be up: its worm can take another weapon. 0x450650.
+    pub fn choosing(&self) -> Option<Active> {
+        self.active.filter(|a| self.body(a.worm).is_some_and(|(_, w)| w.control && w.chooses()))
     }
 
     fn record(&mut self) {
@@ -490,6 +538,7 @@ impl Game {
 
     /// 0x4548f0; `true`: +0x144.
     fn end_turn(&mut self, turn_over: bool) {
+        self.spend();
         self.world.select(0);
         self.active = None;
         self.shot = false;
@@ -724,6 +773,8 @@ impl Game {
         self.acted = false;
         self.world.shot = false;
         self.world.select(worm);
+        self.world.fired = None;
+        self.rearm();
         self.raise_bars();
         if let Some((body, _)) = self.body(worm) {
             self.roll_wind(body.at[0]);
