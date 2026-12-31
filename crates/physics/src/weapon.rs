@@ -370,8 +370,8 @@ const MINIGUN: Row = gun(
     Hand { hold: 0x246, raise: 0x203, cock: None, shot: Some(0x249), lower: None, wait: 0 },
 );
 
-/// With the scheme's power 3 it is 3 shots, 100 %.
-pub(crate) const LINE: Line = Line { shots: 1, length: 90, drag: 0xfc28 };
+/// The scheme's power 3; the built-in default, 2, has 1 shot, 90 %.
+pub(crate) const LINE: Line = Line { shots: 3, length: 100, drag: 0xfc28 };
 
 const NINJA_ROPE: Row = Row {
     uses: 1,

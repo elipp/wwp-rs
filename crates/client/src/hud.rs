@@ -102,6 +102,13 @@ impl Material2d for Dissolve {
 #[derive(Component, Default)]
 pub struct Line(Option<(Option<usize>, String, Vec2)>);
 
+#[cfg(test)]
+impl Line {
+    pub fn text(&self) -> Option<&str> {
+        self.0.as_ref().map(|l| l.1.as_str())
+    }
+}
+
 /// What the wind's gauge shows; runs after the world's.
 #[derive(Resource, Default)]
 pub struct Wind {
@@ -210,6 +217,15 @@ fn weapon(weapon: Weapon, fuse: i32, bounce: i32) -> String {
     text
 }
 
+/// 0x464320, 0x464330, 0x464340.
+fn shots(left: i32) -> String {
+    match left {
+        0 => "*** NO Shots Remaining ***".into(),
+        1 => "1 Shot Remaining".into(),
+        n => format!("{n} Shots Remaining"),
+    }
+}
+
 /// The window in the HUD's pixels.
 struct Screen {
     physical: Vec2,
@@ -259,6 +275,7 @@ pub fn line(
     let (team, text) = match message {
         Message::Turn { team, .. } => (Some(team), format!("{}'s turn", NAMES[team])),
         Message::Weapon { weapon: which, fuse, bounce } => (None, weapon(which, fuse, bounce)),
+        Message::Shots { team, left } => (Some(team), shots(left)),
         Message::SuddenDeath => (None, "Sudden death!".into()),
         Message::Won(team) => (Some(team), format!("{} wins!", NAMES[team])),
         Message::Draw => (None, "Draw".into()),

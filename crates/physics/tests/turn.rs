@@ -748,6 +748,27 @@ fn the_rope_costs_no_turn_but_lengthens_the_retreat() {
     assert_eq!(game.retreat(), 5000);
 }
 
+/// At each hold, at once, instead of what was there.
+#[test]
+fn the_ropes_shots_left_are_told() {
+    let mut game = game_under(20, quick(), 0, &[&[300], &[1700]]);
+    let id = rope(&mut game);
+    let team = game.active().unwrap().team;
+    // Off the ground, or it lands before the next holds.
+    for _ in 0..25 {
+        act(&mut game, Act::Up);
+    }
+    for left in (0..=3).rev() {
+        assert_eq!(game.text().map(|t| t.0), Some(Message::Shots { team, left }));
+        if left > 0 {
+            act(&mut game, Act::Jump);
+            act(&mut game, Act::Fire);
+            until(&mut game, 30, |g| worm(g, id).state == State::Hanging);
+        }
+    }
+    until(&mut game, 100, |g| g.text().is_none());
+}
+
 #[test]
 fn the_retreats_end_drops_it_off_the_rope() {
     let mut game = game_under(20, quick(), 0, &[&[300], &[1700]]);

@@ -8,7 +8,7 @@ use crate::world::{Other, World};
 use crate::worm::{State, Worm};
 
 /// Px of a joint; the last one is shorter.
-const JOINT: i32 = 8;
+pub const JOINT: i32 = 8;
 const MOST_JOINTS: usize = 0x80;
 const SHORTEST: i32 = 10 * ONE;
 const MAX_SPEED: i32 = 0x100000;
@@ -22,7 +22,7 @@ const REVERSE: i32 = 0x9999;
 /// This near to straight up it is held back going further. +0x80, 0x41dd90.
 const STEEP: i32 = 0x3ae1;
 /// Px a tick, of the shot and of reeling.
-const SHOT: i32 = 20;
+pub const SHOT: i32 = 20;
 const REEL: i32 = 4 * ONE;
 /// Of left or right, a tick, both sideways and down.
 const PUSH: i32 = ONE / 10;
@@ -305,6 +305,8 @@ impl World {
                 let worm = self.worm(i);
                 worm.hook.shots -= (worm.hook.shots > 0) as i32;
                 worm.hook.used = true;
+                let left = worm.hook.shots;
+                self.held = (self.line.shots > 0).then_some(left);
                 return;
             }
         }

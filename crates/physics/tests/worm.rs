@@ -597,12 +597,17 @@ fn it_lets_go_and_shoots_again() {
     for _ in 0..15 {
         world.tick(&[act(id, Act::Right)]);
     }
-    world.tick(&[act(id, Act::Jump)]);
-    assert_eq!(worm(&world, id).state, State::LetGo);
-    assert!(body(&world, id).rope.is_none());
-    world.tick(&[act(id, Act::Fire)]);
-    until(&mut world, 30, |w| worm(w, id).state == State::Hanging);
-    // One more was all.
+    // Three more are all.
+    for _ in 0..3 {
+        world.tick(&[act(id, Act::Jump)]);
+        assert_eq!(worm(&world, id).state, State::LetGo);
+        assert!(body(&world, id).rope.is_none());
+        // Of the key that let go.
+        world.tick(&[act(id, Act::Release)]);
+        assert_eq!(worm(&world, id).state, State::LetGo);
+        world.tick(&[act(id, Act::Fire)]);
+        until(&mut world, 30, |w| worm(w, id).state == State::Hanging);
+    }
     world.tick(&[act(id, Act::Jump)]);
     world.tick(&[act(id, Act::Fire)]);
     assert!(!worm(&world, id).hook.flying);

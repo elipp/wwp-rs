@@ -6,6 +6,7 @@ mod hud;
 mod land_view;
 mod paths;
 mod play;
+mod rope;
 mod view;
 mod viewer;
 mod water;

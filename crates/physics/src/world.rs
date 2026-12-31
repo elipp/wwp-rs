@@ -109,6 +109,8 @@ pub struct World {
     pub(crate) busy: i32,
     /// The last shot is out: message 0x4b.
     pub(crate) shot: bool,
+    /// The rope held in this tick: shots left. 0x41dcd0.
+    pub(crate) held: Option<i32>,
     pub gravity: i32,
     pub wind: i32,
     tick: i32,
@@ -135,6 +137,7 @@ impl World {
             line: LINE,
             busy: 0,
             shot: false,
+            held: None,
             gravity: GRAVITY,
             wind: 0,
             tick: 0,

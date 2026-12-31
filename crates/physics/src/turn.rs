@@ -107,6 +107,8 @@ pub enum Message {
     Turn { team: usize, worm: u32 },
     /// ms, percent: the worm's, whether or not the weapon's row has its own. 0x415a60.
     Weapon { weapon: Weapon, fuse: i32, bounce: i32 },
+    /// The ninja rope's shots left, at each hold. 0x41dcd0.
+    Shots { team: usize, left: i32 },
     SuddenDeath,
     Won(usize),
     Draw,
@@ -400,6 +402,9 @@ impl Game {
         if let Some((_, worm)) = set.and_then(|id| self.body(id)) {
             let weapon = Message::Weapon { weapon: worm.weapon, fuse: worm.fuse, bounce: worm.bounce };
             self.texts.replace(weapon);
+        }
+        if let (Some(left), Some(active)) = (self.world.held.take(), self.active) {
+            self.texts.replace(Message::Shots { team: active.team, left });
         }
         self.record();
         self.slide_bars();

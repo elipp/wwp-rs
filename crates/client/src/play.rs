@@ -26,7 +26,7 @@ use physics::world::{Event, GRAVITY, Impact, Input, World as Physics};
 use physics::worm::{Act, HEALTH, State, Worm};
 
 use crate::land_view::{Controls, Shown};
-use crate::{hud, view, water};
+use crate::{hud, rope, view, water};
 
 /// Indices in `mainspr.bnk`: the engine's ids less 2.
 const TRAIL: usize = 0x8c;
@@ -44,6 +44,8 @@ const GRAVE: usize = 0xc;
 const SIGHT: usize = 0;
 const ARROW: usize = 0x12;
 const POWER: usize = 0x275;
+/// The ninja rope's, in flight and holding.
+const HOOKS: [usize; 2] = [0x4d, 0x4e];
 /// First of the teams' colors.
 const POINTER: usize = 0x1e;
 /// How many missiles outside the map are pointed at.
@@ -78,10 +80,11 @@ pub const COLORS: [[u8; 4]; TEAMS] = [[255, 64, 64, 255], [96, 128, 255, 255]];
 /// As in `Play::held`.
 const ARROWS: [KeyCode; 4] = [KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::ArrowUp, KeyCode::ArrowDown];
 /// Pressed again: the next one.
-const WEAPONS: [(KeyCode, &[Weapon]); 3] = [
+const WEAPONS: [(KeyCode, &[Weapon]); 4] = [
     (KeyCode::F1, &[Weapon::Bazooka, Weapon::Mortar]),
     (KeyCode::F2, &[Weapon::Grenade, Weapon::ClusterBomb, Weapon::BananaBomb]),
     (KeyCode::F3, &[Weapon::Shotgun, Weapon::Handgun, Weapon::Uzi, Weapon::Minigun]),
+    (KeyCode::F4, &[Weapon::NinjaRope]),
 ];
 const FUSES: [KeyCode; 5] = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5];
 const WHITE: [u8; 4] = [255; 4];
@@ -91,9 +94,10 @@ const WORMS: i32 = 8;
 /// Dots at full power.
 const DOTS: i32 = 16;
 /// Ids of three sprites: level, uphill, downhill. 0x416090.
-const LEANING: [u32; 33] = [
+const LEANING: [u32; 37] = [
     0x94, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x148, 0x14b, 0x1b7, 0x1c0, 0x1f4, 0x1f7, 0x200,
     0x203, 0x20d, 0x219, 0x22b, 0x22e, 0x231, 0x23a, 0x23d, 0x240, 0x243, 0x246, 0x249, 0x24c, 0x24f, 0x252, 0x25b,
+    0x1ee, 0x1f1, 0x225, 0x228,
 ];
 const WALK: u32 = 0x94;
 const FLY: u32 = 0xa0;
@@ -136,16 +140,16 @@ pub fn load() -> io::Result<Files> {
 
 /// `None` where a frame is empty.
 #[derive(Clone)]
-struct Reel {
+pub struct Reel {
     anim: Anim,
     frames: Arc<[Option<Frame>]>,
 }
 
 #[derive(Clone)]
-struct Frame {
-    image: Handle<Image>,
+pub struct Frame {
+    pub image: Handle<Image>,
     /// Its top left from the sprite's center, y up.
-    offset: Vec2,
+    pub offset: Vec2,
     /// The same if mirrored.
     mirrored: Vec2,
 }
@@ -165,7 +169,7 @@ impl Reel {
         Self { anim, frames }
     }
 
-    fn at(&self, phase: i32) -> Option<&Frame> {
+    pub fn at(&self, phase: i32) -> Option<&Frame> {
         self.frames.get(self.anim.frame(phase) as usize)?.as_ref()
     }
 }
@@ -194,6 +198,10 @@ pub struct Art {
     sight: Vec<Reel>,
     arrow: Vec<Reel>,
     power: Reel,
+    /// The ninja rope's, in flight.
+    pub hook: Reel,
+    /// And holding.
+    pub anchor: Reel,
     /// By look less 1; in water.
     graves: [Vec<Reel>; 2],
     /// By team and number, with their widths.
@@ -233,7 +241,7 @@ pub struct Play {
 
 impl Play {
     /// World; the original does not draw between ticks. And its angle.
-    fn place(&self, body: &Body, part: f32) -> (Vec2, i32) {
+    pub fn place(&self, body: &Body, part: f32) -> (Vec2, i32) {
         let (from, angle) =
             self.before.iter().find(|b| b.0 == body.id).map_or((body.at, body.angle), |&(_, at, angle)| (at, angle));
         let mix = |a: i32, b: i32| a as f32 + (b as f32 - a as f32) * part;
@@ -410,7 +418,7 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
         let files = files.lock().unwrap().take().expect("the plugin is built once");
         let Files { shapes, main, water, fonts, teams, hud, waves } = files;
         let files = Banks { shapes, main, water, fonts, teams };
-        app.add_plugins((hud::plugin(hud), water::plugin(waves)));
+        app.add_plugins((hud::plugin(hud), water::plugin(waves), rope::plugin));
         app.insert_resource(Time::<Fixed>::from_hz(50.0))
             .insert_resource(Arm { weapon: Weapon::Bazooka, fuse: 3, bounce: 30 })
             .init_resource::<Dice>()
@@ -494,6 +502,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     let (sight, arrow) = (reels(&files.main, SIGHT, TEAMS), reels(&files.main, ARROW, TEAMS));
     let graves = [reels(&files.main, GRAVE, GRAVES), reels(&files.water, SUNK_GRAVE, GRAVES)];
     let power = Reel::new(&files.main, POWER, images);
+    let [hook, anchor] = HOOKS.map(|i| Reel::new(&files.main, i, images));
     Art {
         shapes: files.shapes.clone(),
         missiles: missiles.into(),
@@ -511,6 +520,8 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         sight,
         arrow,
         power,
+        hook,
+        anchor,
         graves,
         health,
     }
@@ -541,7 +552,7 @@ pub fn label(font: &Font, text: &[u8], border: [u8; 4]) -> Image {
 }
 
 /// The game's 16.16 to world.
-fn world_at(at: [i32; 2]) -> Vec2 {
+pub fn world_at(at: [i32; 2]) -> Vec2 {
     Vec2::new(at[0] as f32, -at[1] as f32) / 65536.0
 }
 
@@ -616,14 +627,22 @@ fn command(
     if keys.just_pressed(KeyCode::KeyG) {
         acts.push(Act::Bounce(arm.bounce));
     }
+    // On the rope Space and Enter are swapped. 0x451510.
+    let active = game.active().map(|a| a.worm);
+    let worm = game.world.bodies().iter().find(|b| Some(b.id) == active).and_then(Body::worm);
+    let hangs = worm.is_some_and(|w| w.state == State::Hanging);
     if keys.just_pressed(KeyCode::Enter) {
-        acts.push(Act::Jump);
+        if hangs {
+            acts.extend([Act::Fire, Act::Release]);
+        } else {
+            acts.push(Act::Jump);
+        }
     }
     if keys.just_pressed(KeyCode::Backspace) {
         acts.push(Act::JumpUp);
     }
     if keys.just_pressed(KeyCode::Space) {
-        acts.push(Act::Fire);
+        acts.push(if hangs { Act::Jump } else { Act::Fire });
     }
     if keys.just_released(KeyCode::Space) {
         acts.push(Act::Release);
@@ -641,7 +660,7 @@ fn command(
     if !acts.is_empty() || play.held.contains(&true) || tapped.contains(&true) {
         controls.follow = true;
     }
-    let Some(id) = game.active().map(|a| a.worm) else { return };
+    let Some(id) = active else { return };
     play.inputs.extend(acts.into_iter().map(|act| Input::Worm { id, act }));
 }
 
@@ -1398,6 +1417,83 @@ mod tests {
         assert_eq!(most, 10);
         updates(app, 110);
         assert_eq!((casings(app), missiles(app)), (0, 0));
+    }
+
+    /// F4: shot up in a cave, held, reeled, let go; the line and hook are there just then.
+    #[test]
+    fn needs_game_the_rope_is_shown() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        while game(app).active().is_none() {
+            app.update();
+        }
+        let shown = |app: &mut App| {
+            let mut line = app.world_mut().query_filtered::<&Visibility, With<rope::Line>>();
+            let line = *line.single(app.world()).unwrap() != Visibility::Hidden;
+            let mut hook = app.world_mut().query_filtered::<&Visibility, With<rope::Hook>>();
+            assert_eq!(*hook.single(app.world()).unwrap() != Visibility::Hidden, line);
+            line
+        };
+        key(app, window, KeyCode::F4);
+        updates(app, 2);
+        assert_eq!((selected(app).worm().unwrap().weapon, shown(app)), (Weapon::NinjaRope, false));
+        // Under a ceiling 60 to 200 px up.
+        let under = {
+            let land = &physics(app).land;
+            let map = land.bounds();
+            let open = |x: i32, y: i32| (-12..=12).all(|dx| (0..60).all(|dy| !land.solid(x + dx, y - dy)));
+            let ceiling = |x: i32, y: i32| (60..200).any(|dy| land.solid(x, y - dy));
+            let places = (100..map.x1 - 100).step_by(8).flat_map(|x| (300..map.y1 - 100).step_by(8).map(move |y| (x, y)));
+            places.into_iter().find(|&(x, y)| open(x, y) && land.solid(x, y + 8) && ceiling(x, y))
+        };
+        let (x, y) = under.expect("a cave on the first map");
+        let id = selected(app).id;
+        let act = Act::Place([x * ONE, (y - 12) * ONE]);
+        app.world_mut().resource_mut::<Play>().inputs.push(Input::Worm { id, act });
+        updates(app, 60);
+        assert_eq!(selected(app).id, id);
+        press(app, window, KeyCode::ArrowUp, ButtonState::Pressed);
+        updates(app, 150);
+        press(app, window, KeyCode::ArrowUp, ButtonState::Released);
+        updates(app, 2);
+        press(app, window, KeyCode::Space, ButtonState::Pressed);
+        updates(app, 2);
+        press(app, window, KeyCode::Space, ButtonState::Released);
+        assert_eq!((state(app), shown(app)), (State::Roping, true));
+        while state(app) == State::Roping {
+            assert!(shown(app));
+            app.update();
+        }
+        assert_eq!((state(app), shown(app)), (State::Hanging, true));
+        let length = |app: &App| {
+            let rope = selected(app).rope.as_ref().unwrap();
+            (world_at(rope.anchor) - world_at(selected(app).at)).length()
+        };
+        let before = length(app);
+        press(app, window, KeyCode::ArrowUp, ButtonState::Pressed);
+        updates(app, 5);
+        press(app, window, KeyCode::ArrowUp, ButtonState::Released);
+        app.update();
+        assert!(shown(app) && length(app) < before - 8.0, "{before} {}", length(app));
+        let text = app.world_mut().query::<&hud::Line>().single(app.world()).unwrap().text().map(String::from);
+        assert_eq!(text.as_deref(), Some("3 Shots Remaining"));
+        // Swapped on the rope: Enter fires (the rope: nothing), Space lets go, then shoots again.
+        key(app, window, KeyCode::Enter);
+        app.update();
+        assert_eq!(state(app), State::Hanging);
+        key(app, window, KeyCode::Space);
+        app.update();
+        assert_eq!((state(app), shown(app)), (State::LetGo, false));
+        key(app, window, KeyCode::Space);
+        app.update();
+        for _ in 0..30 {
+            if state(app) != State::LetGo {
+                break;
+            }
+            assert!(shown(app));
+            app.update();
+        }
+        assert_eq!((state(app), shown(app)), (State::Hanging, true));
     }
 
     /// Straight up from the sky: an arrow at the view's top while it is above, then none.
