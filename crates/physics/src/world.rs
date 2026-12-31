@@ -2,15 +2,21 @@
 
 use land::{Land, Rect};
 
-use crate::body::{Body, Kind, POINT, Side, WATER, layer, travel};
+use crate::body::{Body, Grave, Kind, POINT, Side, WATER, layer, travel};
 use crate::fixed::{ONE, div, mul, normalize, random};
 use crate::grenade::Throw;
-use crate::shape::Shape;
-use crate::worm::{Act, State};
+use crate::shape::{GRENADE, Shape};
+use crate::worm::{Act, FALL_DAMAGE, State};
 
 pub const GRAVITY: i32 = 0x3d70;
-/// Below the water line, in pixels: everything is removed. 0x432e00.
-const DEPTH: i32 = 200;
+/// The water's bottom, in pixels: below the line, but at least below `top`; `MARGIN` further everything is removed. 0x432e00.
+const DEPTH: i32 = 160;
+const DEPTH_TOP: i32 = 0x300;
+const MARGIN: i32 = 40;
+/// Of the map; with a border above it is 2. +0x5794.
+const TOP: i32 = -2046;
+/// Ticks until what just moved counts as settled. 0x43fb50.
+const STIRRED: i32 = 12;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
@@ -32,6 +38,8 @@ pub enum Event {
         /// Where the land may have changed.
         crater: Option<Rect>,
     },
+    /// The water took it.
+    Flood(Rect),
 }
 
 #[derive(Clone, Copy)]
@@ -47,6 +55,15 @@ pub enum Climb {
     /// No ground.
     Off,
     Blocked,
+}
+
+/// Rising water: from, to (16.16), progress, its step. 0x44b830.
+#[derive(Clone, Copy)]
+struct Rise {
+    from: i32,
+    to: i32,
+    progress: i32,
+    step: i32,
 }
 
 /// What the overlap marks were made for; they are kept until it changes. 0x408320.
@@ -68,6 +85,15 @@ pub struct World {
     slots: Vec<Option<usize>>,
     /// Pixels; water is below this.
     pub water: i32,
+    rise: Option<Rise>,
+    /// Pixels.
+    pub top: i32,
+    /// Of a fall by itself; the scheme's.
+    pub fall_damage: i32,
+    /// 0: all is at rest. +0x5e8.
+    pub(crate) busy: i32,
+    /// The last shot is out: message 0x4b.
+    pub(crate) shot: bool,
     pub gravity: i32,
     pub wind: i32,
     tick: i32,
@@ -87,6 +113,11 @@ impl World {
             bodies: Vec::new(),
             slots: Vec::new(),
             water,
+            rise: None,
+            top: TOP,
+            fall_damage: FALL_DAMAGE,
+            busy: 0,
+            shot: false,
             gravity: GRAVITY,
             wind: 0,
             tick: 0,
@@ -111,7 +142,65 @@ impl World {
     }
 
     pub(crate) fn depth(&self) -> i32 {
-        self.water + DEPTH
+        (self.water + DEPTH).max(self.top + DEPTH_TOP) + MARGIN
+    }
+
+    pub(crate) fn stir(&mut self) {
+        self.busy = STIRRED;
+    }
+
+    pub fn busy(&self) -> bool {
+        self.busy != 0
+    }
+
+    /// Message 0x5a: by `by` px within `seconds`.
+    pub(crate) fn raise_water(&mut self, by: i32, seconds: i32) {
+        let from = self.water * ONE;
+        self.rise = Some(Rise { from, to: (from - by * ONE).max(0), progress: 0, step: ONE / (seconds * 50) });
+        self.stir();
+    }
+
+    fn update_water(&mut self) {
+        let Some(rise) = &mut self.rise else { return };
+        let line = rise.from + mul(rise.to - rise.from, rise.progress) >> 16;
+        rise.progress += rise.step;
+        if rise.progress >= ONE {
+            self.rise = None;
+        }
+        if line < self.water {
+            self.events.extend(self.land.flood(line..self.water).map(Event::Flood));
+            self.water = line;
+            self.marked = None;
+        }
+        self.stir();
+    }
+
+    pub(crate) fn bury(&mut self, at: [i32; 2], look: i32) {
+        self.spawn(Body {
+            kind: Kind::Grave(Grave { look, phase: 0 }),
+            collides: 1 << layer::LAND | WATER,
+            bounce: [0x9999, 0x9999],
+            push: ONE / 2,
+            at,
+            speed: [0, -2 * ONE],
+            ..Body::new(layer::GRAVE, GRENADE)
+        });
+    }
+
+    fn update_grave(&mut self, i: usize) {
+        let depth = self.depth();
+        let body = &mut self.bodies[i];
+        if body.in_water {
+            body.collides = WATER;
+            body.immune = true;
+        }
+        body.gone |= body.at[1] >> 16 >= depth;
+        if let Kind::Grave(grave) = &mut body.kind {
+            grave.phase = grave.phase.wrapping_add(0x51e);
+        }
+        if body.moving() {
+            self.stir();
+        }
     }
 
     pub(crate) fn random(&mut self) -> u32 {
@@ -139,6 +228,7 @@ impl World {
     }
 
     pub fn tick(&mut self, inputs: &[Input]) -> Vec<Event> {
+        self.busy = (self.busy - 1).max(0);
         // One that changes its layer meanwhile gets another step at the end.
         let mut slot = 0;
         while let Some(&body) = self.slots.get(slot) {
@@ -166,7 +256,13 @@ impl World {
                 self.update_worm(i);
             }
         }
+        for i in 0..self.bodies.len() {
+            if let Kind::Grave(_) = self.bodies[i].kind {
+                self.update_grave(i);
+            }
+        }
         self.sweep();
+        self.update_water();
         self.tick += 1;
         std::mem::take(&mut self.events)
     }
@@ -450,6 +546,11 @@ impl World {
             let damage = mul(size, div(radius - distance, radius));
             if damage != 0 {
                 body.impulse(way.map(|u| mul(damage * u / 5, body.push) * strength / 100));
+                if let Kind::Grave(_) = body.kind {
+                    // Up or down only.
+                    body.speed[0] = 0;
+                    continue;
+                }
                 body.damage += damage;
                 if body.worm().is_some() {
                     self.worm_is_blasted(i);

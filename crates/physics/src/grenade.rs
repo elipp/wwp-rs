@@ -24,6 +24,8 @@ pub const TICK_MS: i32 = 20;
 pub struct Grenade {
     /// ms.
     pub fuse: i32,
+    /// Whose; `None`: from nowhere.
+    pub team: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,9 +41,9 @@ pub struct Throw {
 }
 
 /// 0x421f20. `direction`: a unit vector, `bounce`: percent.
-pub(crate) fn thrown(at: [i32; 2], direction: [i32; 2], power: i32, fuse: i32, bounce: i32) -> Body {
+pub(crate) fn thrown(at: [i32; 2], direction: [i32; 2], power: i32, fuse: i32, bounce: i32, team: Option<usize>) -> Body {
     Body {
-        kind: Kind::Grenade(Grenade { fuse }),
+        kind: Kind::Grenade(Grenade { fuse, team }),
         collides: COLLIDES,
         bounce: [0x9999, bounce * ONE / 100],
         at,
@@ -55,7 +57,7 @@ pub(crate) fn thrown(at: [i32; 2], direction: [i32; 2], power: i32, fuse: i32, b
 impl World {
     pub(crate) fn throw(&mut self, throw: &Throw) {
         let direction = [sin(throw.angle), -cos(throw.angle)];
-        self.launch(thrown(throw.at, direction, throw.power, throw.fuse, throw.bounce));
+        self.launch(thrown(throw.at, direction, throw.power, throw.fuse, throw.bounce, None));
     }
 
     pub(crate) fn launch(&mut self, body: Body) {
@@ -70,6 +72,7 @@ impl World {
 
     /// Message 3: once a tick, after the step.
     pub(crate) fn update_grenade(&mut self, i: usize) {
+        self.stir();
         let body = &self.bodies[i];
         let (at, in_water) = (body.at, body.in_water);
         if body.moving() && !in_water {

@@ -1,6 +1,7 @@
 //! A map with worms on it. Arrows: walk, aim, Enter, Backspace: jump (again while crouching: back, backflip),
-//! Space: power, throw, 1..5: fuse, G: bounce, Tab: next worm, W: put it at the cursor. Hold left and pull: throw from
-//! nowhere, E: explode at the cursor, [ ]: its size, N/P: map, T: theme, B: indestructible borders, R: reset,
+//! Space: power, throw, 1..5: fuse, G: bounce, Tab: next worm (if the scheme lets it), W: put it at the cursor. Hold
+//! left and pull: throw from nowhere, E: explode at the cursor, [ ]: its size, N/P: map, T: theme, B: indestructible
+//! borders, R: new round,
 //! M: show the solid mask, right drag: pan, wheel: zoom.
 
 use std::io;
@@ -12,10 +13,12 @@ use bevy::sprite::Anchor;
 use land::{Borders, Land, Rect as Area};
 use loader::img;
 use loader::theme::Theme;
+use physics::turn::Game;
 use physics::world::World as Physics;
 
 use crate::play::{self, Art, Play};
 use crate::view::{self, rgba};
+use crate::{hud, water};
 
 const TILE: i32 = 128;
 const MAX_ZOOM: f32 = 16.0;
@@ -64,7 +67,7 @@ impl Maps {
 
 #[derive(Resource)]
 pub struct Shown {
-    pub world: Physics,
+    pub game: Game,
     /// By row; their entities are only ever despawned with `MapRoot`.
     tiles: Vec<Handle<Image>>,
     /// Not uploaded yet.
@@ -103,7 +106,7 @@ pub fn plugin(maps: Maps) -> impl Fn(&mut App) + Send + Sync + 'static {
                     choose,
                     show.run_if(resource_changed::<Maps>),
                     look,
-                    (play::happen, upload, play::sync).run_if(resource_exists::<Shown>).chain(),
+                    (play::happen, upload, play::sync, water::flow, hud::update).run_if(resource_exists::<Shown>).chain(),
                     title,
                 )
                     .chain(),
@@ -135,6 +138,7 @@ fn show(
     old: Query<Entity, With<MapRoot>>,
     mut images: ResMut<Assets<Image>>,
     mut controls: ResMut<Controls>,
+    mut rounds: Local<u32>,
 ) {
     let (land, theme) = match maps.load() {
         Ok(loaded) => loaded,
@@ -187,12 +191,15 @@ fn show(
             }
         }
     });
-    // The water line is the map's bottom for now.
-    let mut world = Physics::new(land, art.shapes.clone(), map.y1, 0);
-    let play = Play::new(&mut world, &art.shapes);
-    commands.insert_resource(Shown { world, tiles, dirty: vec![map] });
-    commands.insert_resource(play);
+    // The water line is the map's bottom.
+    let mut world = Physics::new(land, art.shapes.clone(), map.y1, *rounds);
+    if maps.borders {
+        world.top = 2;
+    }
+    commands.insert_resource(Shown { game: play::game(world, &art.shapes), tiles, dirty: vec![map] });
+    commands.insert_resource(Play::default());
     controls.follow = true;
+    *rounds += 1;
 }
 
 fn look(
@@ -200,15 +207,14 @@ fn look(
     buttons: Res<ButtonInput<MouseButton>>,
     scroll: Res<AccumulatedMouseScroll>,
     shown: Option<Res<Shown>>,
-    play: Option<Res<Play>>,
     window: Single<&Window>,
     mut camera: Single<(&mut Projection, &mut Transform), With<Camera2d>>,
     mut controls: ResMut<Controls>,
     mut dragged: Local<Option<Vec2>>,
     mut scrolled: Local<f32>,
 ) {
-    let (Some(shown), Some(play)) = (shown, play) else { return };
-    let map = shown.world.land.bounds();
+    let Some(shown) = shown else { return };
+    let map = shown.game.world.land.bounds();
     let size = Vec2::new(map.x1 as f32, map.y1 as f32);
     if controls.zoom == 0.0 {
         controls.zoom = (window.physical_size().as_vec2() / size).min_element().floor().clamp(1.0, MAX_ZOOM);
@@ -224,7 +230,7 @@ fn look(
     }
     *dragged = drag;
     if controls.follow
-        && let Some(at) = play.focus(&shown.world)
+        && let Some(at) = play::focus(&shown.game)
     {
         // Not past the map's sides and bottom; along an axis that fits not at all.
         let half = window.physical_size().as_vec2() / zoom / 2.0;
@@ -255,7 +261,7 @@ fn look(
 
 /// Re-uploads the tiles that changed.
 fn upload(controls: Res<Controls>, mut shown: ResMut<Shown>, mut images: ResMut<Assets<Image>>, mut mask: Local<bool>) {
-    let map = shown.world.land.bounds();
+    let map = shown.game.world.land.bounds();
     if *mask != controls.mask {
         *mask = controls.mask;
         shown.dirty.push(map);
@@ -274,8 +280,8 @@ fn upload(controls: Res<Controls>, mut shown: ResMut<Shown>, mut images: ResMut<
         let mut data = Vec::with_capacity((TILE * TILE * 4) as usize);
         for y in tile.y0..tile.y1 {
             for x in tile.x0..tile.x1 {
-                let color = shown.world.land.color(x, y);
-                data.extend(if *mask && shown.world.land.solid(x, y) { tint(color) } else { color });
+                let color = shown.game.world.land.color(x, y);
+                data.extend(if *mask && shown.game.world.land.solid(x, y) { tint(color) } else { color });
             }
         }
         let image = rgba((tile.x1 - tile.x0) as usize, (tile.y1 - tile.y0) as usize, data);

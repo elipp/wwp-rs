@@ -1,5 +1,5 @@
 //! What moves on the map: throwing, the world's ticks, sprites of bodies, explosions' looks.
-//! Bodies live in the world only; `sync` makes the entities follow.
+//! Whose turn it is, is the `Game`'s. Bodies live in its world only; `sync` makes the entities follow.
 
 use std::collections::HashMap;
 use std::io;
@@ -20,11 +20,12 @@ use physics::body::{Body, Kind};
 use physics::fixed::{ONE, cos, mul, sin};
 use physics::grenade::Throw;
 use physics::shape::{self, Shape};
+use physics::turn::{Game, Scheme};
 use physics::world::{Event, Input, World as Physics};
 use physics::worm::{Act, HEALTH, State, Worm};
 
 use crate::land_view::{Controls, Shown};
-use crate::view;
+use crate::{hud, view, water};
 
 /// Indices in `mainspr.bnk`: the engine's ids less 2.
 const GRENADE: usize = 0x3c;
@@ -32,12 +33,16 @@ const POW: usize = 0x25e;
 const BLAST: usize = 0x262;
 const FLASH: usize = 0x266;
 const SMOKE: usize = 0x26b;
+/// First of the graves' looks.
+const GRAVE: usize = 0xc;
 /// First of the teams' colors.
 const SIGHT: usize = 0;
 const ARROW: usize = 0x12;
 const POWER: usize = 0x275;
 /// In `water.bnk`.
 const SUNK_GRENADE: usize = 30;
+const SUNK_GRAVE: usize = 5;
+const GRAVES: usize = 6;
 /// Of the power, a tick.
 const CHARGE: i32 = 0x369;
 /// Game pixels at full power.
@@ -47,11 +52,17 @@ const LABEL: Vec2 = Vec2::new(-25.0, 26.0);
 /// Center of a worm's health above it.
 const HEALTH_UP: f32 = 25.0;
 const ARROW_UP: f32 = 80.0;
+/// A damage number's center above the worm, and how far it rises in the first half of its time. 0x415870.
+const NUMBER_UP: f32 = 42.0;
+const NUMBER_RISE: f32 = 55.0;
+pub const TEAMS: usize = 2;
+/// [G] The engine's colors of the first teams.
+pub const COLORS: [[u8; 4]; TEAMS] = [[255, 64, 64, 255], [96, 128, 255, 255]];
 /// As in `Play::held`.
 const ARROWS: [KeyCode; 4] = [KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::ArrowUp, KeyCode::ArrowDown];
 const FUSES: [KeyCode; 5] = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5];
 const WHITE: [u8; 4] = [255; 4];
-const WORMS: i32 = 4;
+const WORMS: i32 = 8;
 /// Dots at full power.
 const DOTS: i32 = 16;
 /// Ids of three sprites: level, uphill, downhill. 0x416090.
@@ -71,6 +82,9 @@ pub struct Files {
     water: Bank,
     /// White, red.
     fonts: [Font; 2],
+    teams: [Font; TEAMS],
+    pub hud: hud::Files,
+    pub waves: water::Files,
 }
 
 pub fn load() -> io::Result<Files> {
@@ -83,6 +97,9 @@ pub fn load() -> io::Result<Files> {
         main: Bank::parse(gfx.get("mainspr.bnk")?)?,
         water: Bank::parse(water.get("water.bnk")?)?,
         fonts: [font("stdwht1.fnt")?, font("stdred1.fnt")?],
+        teams: [font("stdred1.fnt")?, font("stdblu1.fnt")?],
+        hud: hud::load(&gfx)?,
+        waves: water::load(&water)?,
     };
     if files.main.anims.len() <= POWER || files.water.anims.len() <= SUNK_GRENADE {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "sprites are missing"));
@@ -139,15 +156,18 @@ pub struct Art {
     labels: [Vec<Handle<Image>>; 3],
     /// By the engine's id.
     worm: HashMap<u32, Reel>,
-    sight: Reel,
-    arrow: Reel,
+    /// By team.
+    sight: Vec<Reel>,
+    arrow: Vec<Reel>,
     power: Reel,
-    /// By number, with their widths.
-    health: Vec<(Handle<Image>, f32)>,
+    /// By look less 1; in water.
+    graves: [Vec<Reel>; 2],
+    /// By team and number, with their widths.
+    health: Vec<Vec<(Handle<Image>, f32)>>,
 }
 
-/// What the next throw is like; stays over maps.
-#[derive(Resource)]
+/// What the next throw is like: as the active worm has it.
+#[derive(Resource, Clone, PartialEq)]
 pub struct Arm {
     /// s.
     pub fuse: i32,
@@ -170,9 +190,6 @@ pub struct Play {
     events: Vec<Event>,
     /// Id, position and angle of the bodies before the last tick.
     before: Vec<(u32, [i32; 2], i32)>,
-    selected: u32,
-    /// Over the selected one until it is told to do something.
-    arrow: bool,
     /// Left, right, up, down; also a press that is over before the next tick.
     held: [bool; 4],
     tapped: [bool; 4],
@@ -191,7 +208,7 @@ struct Gauge {
 impl Gauge {
     /// 0x417170, 0x41ea90.
     fn follow(&mut self, worm: &Worm) {
-        let health = worm.health * ONE;
+        let health = worm.shown * ONE;
         self.health = mul(health, 0x1999) + mul(self.health, 0xe666);
         if (health - self.health).abs() < ONE {
             self.health = health;
@@ -206,52 +223,36 @@ fn aims(worm: &Worm) -> bool {
     matches!(worm.state, State::Aiming | State::Charging | State::Firing | State::Thrown | State::Done)
 }
 
-impl Play {
-    /// Puts worms on a new map: not the game's places.
-    pub fn new(world: &mut Physics, shapes: &[Shape]) -> Self {
-        let width = world.land.bounds().x1;
-        for n in 0..WORMS {
-            let middle = width * (2 * n + 1) / (2 * WORMS);
-            // From there outward, up to halfway to the next one.
-            let columns = (0..width / (2 * WORMS)).step_by(4).flat_map(|d| [middle + d, middle - d]);
-            for x in columns {
-                let ground = ground(&world.land, &shapes[shape::WORM], x, world.water);
-                if ground.is_some_and(|y| world.spawn_worm([x * ONE, y * ONE]).is_some()) {
-                    break;
-                }
-            }
-        }
-        let mut play = Self::default();
-        if let Some(first) = world.bodies().first() {
-            play.select(first.id);
-        }
-        play
+/// A round on a new map, worms of the teams in turn: not the game's places.
+pub fn game(mut world: Physics, shapes: &[Shape]) -> Game {
+    let width = world.land.bounds().x1;
+    let mut teams = vec![Vec::new(); TEAMS];
+    for n in 0..WORMS {
+        let middle = width * (2 * n + 1) / (2 * WORMS);
+        // From there outward.
+        let mut columns = (0..width).step_by(4).flat_map(|d| [middle + d, middle - d]);
+        let id = columns.find_map(|x| {
+            let y = ground(&world.land, &shapes[shape::WORM], x, world.water)?;
+            world.spawn_worm([x * ONE, y * ONE])
+        });
+        teams[n as usize % TEAMS].extend(id);
     }
+    Game::new(world, Scheme::default(), &teams)
+}
 
-    fn select(&mut self, id: u32) {
-        self.selected = id;
-        self.arrow = true;
-        self.inputs.push(Input::Select(id));
-    }
-
-    /// The one after `selected`, or itself.
-    fn next(&self, world: &Physics) -> Option<u32> {
-        let worms = || world.bodies().iter().filter(|b| b.worm().is_some_and(|w| w.state != State::Drowning));
-        worms().find(|b| b.id > self.selected).or_else(|| worms().next()).map(|b| b.id)
-    }
-
-    /// What the camera follows, world.
-    pub fn focus(&self, world: &Physics) -> Option<Vec2> {
-        let bodies = world.bodies();
-        let selected = bodies.iter().find(|b| b.id == self.selected);
-        let body = bodies
-            .iter()
-            .rfind(|b| b.worm().is_none())
-            .or(selected.filter(|b| b.moving()))
-            .or_else(|| bodies.iter().find(|b| b.moving()))
-            .or(selected)?;
-        Some(Vec2::new(body.at[0] as f32, -body.at[1] as f32) / 65536.0)
-    }
+/// What the camera follows, world.
+pub fn focus(game: &Game) -> Option<Vec2> {
+    let bodies = game.world.bodies();
+    let active = game.active().and_then(|a| bodies.iter().find(|b| b.id == a.worm));
+    let dying = |b: &&Body| b.worm().is_some_and(|w| w.state == State::Dying);
+    let body = bodies
+        .iter()
+        .rfind(|b| matches!(b.kind, Kind::Grenade(_)))
+        .or_else(|| bodies.iter().find(dying))
+        .or(active.filter(|b| b.moving()))
+        .or_else(|| bodies.iter().find(|b| b.moving()))
+        .or(active)?;
+    Some(Vec2::new(body.at[0] as f32, -body.at[1] as f32) / 65536.0)
 }
 
 /// Highest place to stand in a column, a little above the water.
@@ -267,11 +268,16 @@ pub struct Looks {
     offset: Vec2,
 }
 
-/// A child of `Looks`: a fuse or a worm's health.
+/// A child of `Looks`.
 #[derive(Component)]
-pub struct Label;
+pub enum Label {
+    /// A fuse or a worm's health.
+    Value,
+    /// Damage that floats up.
+    Number,
+}
 
-/// Of the selected worm; always there, hidden if not needed.
+/// Of the active worm; always there, hidden if not needed.
 #[derive(Component)]
 pub enum Hud {
     Sight,
@@ -310,10 +316,14 @@ impl Dice {
     }
 }
 
+/// With `hud`'s and `water`'s.
 pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
     let files = Mutex::new(Some(files));
     move |app| {
         let files = files.lock().unwrap().take().expect("the plugin is built once");
+        let Files { shapes, main, water, fonts, teams, hud, waves } = files;
+        let files = Banks { shapes, main, water, fonts, teams };
+        app.add_plugins((hud::plugin(hud), water::plugin(waves)));
         app.insert_resource(Time::<Fixed>::from_hz(50.0))
             .insert_resource(Arm { fuse: 3, bounce: 30 })
             .init_resource::<Dice>()
@@ -340,7 +350,16 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
     }
 }
 
-fn art(files: &Files, images: &mut Assets<Image>) -> Art {
+/// What `art` needs.
+struct Banks {
+    shapes: Vec<Shape>,
+    main: Bank,
+    water: Bank,
+    fonts: [Font; 2],
+    teams: [Font; TEAMS],
+}
+
+fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     let mut reels = |from: usize, count: usize| -> Vec<Reel> {
         (from..from + count).map(|i| Reel::new(&files.main, i, images)).collect()
     };
@@ -350,10 +369,13 @@ fn art(files: &Files, images: &mut Assets<Image>) -> Art {
     let [white, red] = &files.fonts;
     let labels = [(white, WHITE), (red, WHITE), (red, RED)]
         .map(|(font, border)| (b'1'..=b'5').map(|digit| images.add(label(font, &[digit], border))).collect());
-    let health = (0..=HEALTH).map(|n| {
-        let image = label(red, n.to_string().as_bytes(), WHITE);
-        let width = image.width() as f32;
-        (images.add(image), width)
+    let health = files.teams.iter().map(|font| {
+        let number = |n: i32| {
+            let image = label(font, n.to_string().as_bytes(), WHITE);
+            let width = image.width() as f32;
+            (images.add(image), width)
+        };
+        (0..=HEALTH).map(number).collect()
     });
     let health = health.collect();
     let more = LEANING.iter().chain(&[FLY]).flat_map(|id| [id + 1, id + 2]);
@@ -365,7 +387,12 @@ fn art(files: &Files, images: &mut Assets<Image>) -> Art {
         (id, reel)
     });
     let worm = worm.collect();
-    let [sight, arrow, power] = [SIGHT, ARROW, POWER].map(|i| Reel::new(&files.main, i, images));
+    let mut reels = |bank: &Bank, from: usize, count: usize| -> Vec<Reel> {
+        (from..from + count).map(|i| Reel::new(bank, i, images)).collect()
+    };
+    let (sight, arrow) = (reels(&files.main, SIGHT, TEAMS), reels(&files.main, ARROW, TEAMS));
+    let graves = [reels(&files.main, GRAVE, GRAVES), reels(&files.water, SUNK_GRAVE, GRAVES)];
+    let power = Reel::new(&files.main, POWER, images);
     Art {
         shapes: files.shapes.clone(),
         grenade,
@@ -379,12 +406,13 @@ fn art(files: &Files, images: &mut Assets<Image>) -> Art {
         sight,
         arrow,
         power,
+        graves,
         health,
     }
 }
 
 /// A black box with a rounded border. 0x4068a0.
-fn label(font: &Font, text: &[u8], border: [u8; 4]) -> Image {
+pub fn label(font: &Font, text: &[u8], border: [u8; 4]) -> Image {
     let text = font.draw(text);
     let (width, height) = (text.width + 7, text.height + 1);
     let mut data = Vec::with_capacity(width * height * 4);
@@ -440,30 +468,35 @@ fn aim(
             play.charge = Some(Charge { from: at, to: at, power: 0, released: false });
         }
     }
-    command(&keys, cursor, &arm, &shown.world, &mut controls, &mut play);
+    command(&keys, cursor, &arm, &shown.game, &mut controls, &mut play);
     if let Some(charge) = &mut play.charge {
         charge.to = cursor.unwrap_or(charge.to);
         charge.released |= !buttons.pressed(MouseButton::Left);
     }
 }
 
-/// The selected worm's keys.
+/// The active worm's keys.
 fn command(
     keys: &ButtonInput<KeyCode>,
     cursor: Option<Vec2>,
     arm: &Arm,
-    world: &Physics,
+    game: &Game,
     controls: &mut Controls,
     play: &mut Play,
 ) {
-    let gone = !world.bodies().iter().any(|b| b.id == play.selected);
-    if (gone || keys.just_pressed(KeyCode::Tab))
-        && let Some(id) = play.next(world)
+    if keys.just_pressed(KeyCode::Tab)
+        && let Some(id) = game.switch()
     {
-        play.select(id);
+        play.inputs.push(Input::Select(id));
         controls.follow = true;
     }
     let mut acts = Vec::new();
+    if keys.any_just_pressed(FUSES) {
+        acts.push(Act::Fuse(arm.fuse * 1000));
+    }
+    if keys.just_pressed(KeyCode::KeyG) {
+        acts.push(Act::Bounce(arm.bounce));
+    }
     if keys.just_pressed(KeyCode::Enter) {
         acts.push(Act::Jump);
     }
@@ -471,7 +504,7 @@ fn command(
         acts.push(Act::JumpUp);
     }
     if keys.just_pressed(KeyCode::Space) {
-        acts.extend([Act::Fuse(arm.fuse * 1000), Act::Bounce(arm.bounce), Act::Fire]);
+        acts.push(Act::Fire);
     }
     if keys.just_released(KeyCode::Space) {
         acts.push(Act::Release);
@@ -487,14 +520,13 @@ fn command(
         *old |= new;
     }
     if !acts.is_empty() || play.held.contains(&true) || tapped.contains(&true) {
-        play.arrow = false;
         controls.follow = true;
     }
-    let id = play.selected;
+    let Some(id) = game.active().map(|a| a.worm) else { return };
     play.inputs.extend(acts.into_iter().map(|act| Input::Worm { id, act }));
 }
 
-fn tick(arm: Res<Arm>, mut shown: ResMut<Shown>, mut play: ResMut<Play>) {
+fn tick(mut arm: ResMut<Arm>, mut shown: ResMut<Shown>, mut play: ResMut<Play>, mut wind: ResMut<hud::Wind>) {
     let play = &mut *play;
     if let Some(charge) = &mut play.charge {
         if !charge.released {
@@ -516,18 +548,25 @@ fn tick(arm: Res<Arm>, mut shown: ResMut<Shown>, mut play: ResMut<Play>) {
     }
     let tapped = std::mem::take(&mut play.tapped);
     for (k, act) in [Act::Left, Act::Right, Act::Up, Act::Down].into_iter().enumerate() {
-        if play.held[k] || tapped[k] {
-            play.inputs.push(Input::Worm { id: play.selected, act });
+        if (play.held[k] || tapped[k])
+            && let Some(active) = shown.game.active()
+        {
+            play.inputs.push(Input::Worm { id: active.worm, act });
         }
     }
     play.before.clear();
-    play.before.extend(shown.world.bodies().iter().map(|b| (b.id, b.at, b.angle)));
-    let events = shown.world.tick(&play.inputs);
+    play.before.extend(shown.game.world.bodies().iter().map(|b| (b.id, b.at, b.angle)));
+    let events = shown.game.tick(&play.inputs);
     play.inputs.clear();
     play.events.extend(events);
-    for body in shown.world.bodies() {
+    wind.follow(shown.game.world.wind);
+    let id = shown.game.active().map(|a| a.worm);
+    if let Some(worm) = shown.game.world.bodies().iter().find(|b| Some(b.id) == id).and_then(Body::worm) {
+        arm.set_if_neq(Arm { fuse: worm.fuse / 1000, bounce: worm.bounce });
+    }
+    for body in shown.game.world.bodies() {
         if let Some(worm) = body.worm() {
-            let new = Gauge { health: worm.health * ONE, sight: 0, aim: worm.aim };
+            let new = Gauge { health: worm.shown * ONE, sight: 0, aim: worm.aim };
             play.gauges.entry(body.id).or_insert(new).follow(worm);
         }
     }
@@ -544,7 +583,14 @@ pub fn happen(
     if play.events.is_empty() {
         return;
     }
-    for Event::Explosion { at, size, crater } in std::mem::take(&mut play.events) {
+    for event in std::mem::take(&mut play.events) {
+        let (at, size, crater) = match event {
+            Event::Explosion { at, size, crater } => (at, size, crater),
+            Event::Flood(rows) => {
+                shown.dirty.push(rows);
+                continue;
+            }
+        };
         shown.dirty.extend(crater);
         let at = Vec2::new(at[0] as f32, at[1] as f32) / 65536.0;
         for effect in blast(&art, &mut dice, at, size) {
@@ -662,14 +708,14 @@ pub fn sync(
         (Without<Label>, Without<PowerBar>, Without<Hud>),
     >,
     mut labels: Query<
-        (&ChildOf, &mut Sprite, &mut Transform, &mut Visibility),
-        (With<Label>, Without<PowerBar>, Without<Hud>),
+        (&ChildOf, &Label, &mut Sprite, &mut Transform, &mut Visibility),
+        (Without<PowerBar>, Without<Hud>),
     >,
     mut bar: Single<(&mut Sprite, &mut Transform, &mut Visibility), (With<PowerBar>, Without<Hud>)>,
     mut hud: Query<(&Hud, &mut Sprite, &mut Transform, &mut Visibility)>,
 ) {
-    let bodies = shown.world.bodies();
-    let ticks = shown.world.ticks();
+    let bodies = shown.game.world.bodies();
+    let ticks = shown.game.world.ticks();
     // The original does not draw between ticks.
     let part = time.overstep_fraction();
     // To whole physical pixels, like the camera.
@@ -683,10 +729,14 @@ pub fn sync(
     };
     let look = |body: &Body| {
         let (at, angle) = place(body);
-        let (frame, flip, drawn) = match body.worm() {
-            Some(worm) => pose(&art, body, worm),
-            None if body.in_water => (art.sunk.at(0), false, None),
-            None => (art.grenade.at(angle), false, None),
+        let (frame, flip, drawn) = match &body.kind {
+            Kind::Worm(worm) => pose(&art, body, worm),
+            Kind::Grave(grave) => {
+                let reel = art.graves[body.in_water as usize].get(grave.look as usize - 1);
+                (reel.and_then(|r| r.at(grave.phase)), false, None)
+            }
+            _ if body.in_water => (art.sunk.at(0), false, None),
+            _ => (art.grenade.at(angle), false, None),
         };
         let (image, offset) =
             frame.map(|f| (f.image.clone(), if flip { f.mirrored } else { f.offset })).unwrap_or_default();
@@ -709,20 +759,32 @@ pub fn sync(
         let (image, flip_x, transform, offset) = look(body);
         commands
             .spawn((Looks { body: body.id, offset }, Sprite { image, flip_x, ..default() }, Anchor::TOP_LEFT, transform))
-            .with_child((Label, Sprite::default(), Visibility::Hidden, Anchor::TOP_LEFT, Transform::default()));
+            .with_children(|looks| {
+                for label in [Label::Value, Label::Number] {
+                    looks.spawn((label, Sprite::default(), Visibility::Hidden, Anchor::TOP_LEFT, Transform::default()));
+                }
+            });
     }
-    for (parent, mut sprite, mut transform, mut visibility) in &mut labels {
+    for (parent, label, mut sprite, mut transform, mut visibility) in &mut labels {
         let Ok((_, looks, ..)) = looks.get(parent.parent()) else { continue };
         let body = bodies.iter().find(|b| b.id == looks.body);
         let mut at = LABEL;
+        let health = |team: usize, n: i32| &art.health[team][n.clamp(0, HEALTH) as usize];
         let image = match body {
+            _ if matches!(label, Label::Number) => body.and_then(Body::worm).and_then(|worm| {
+                let (damage, phase) = worm.number?;
+                let (image, width) = health(worm.team, damage);
+                let up = NUMBER_UP + NUMBER_RISE * (phase as f32 / 32768.0).min(1.0);
+                at = Vec2::new(-(width / 2.0).floor(), up.floor() + 8.0);
+                Some(image)
+            }),
             Some(Body { kind: Kind::Grenade(g), in_water: false, .. }) => {
                 let kind = if g.fuse >= 3000 { 0 } else { 1 + (ticks / 25 & 1) as usize };
                 ((g.fuse + 999) / 1000 - 1).try_into().ok().and_then(|i: usize| art.labels[kind].get(i))
             }
             Some(Body { kind: Kind::Worm(worm), in_water: false, .. }) => {
-                let health = play.gauges.get(&looks.body).map_or(worm.health, |g| g.health >> 16);
-                let (image, width) = &art.health[health.clamp(0, HEALTH) as usize];
+                let shown = play.gauges.get(&looks.body).map_or(worm.shown, |g| g.health >> 16);
+                let (image, width) = health(worm.team, shown);
                 at = Vec2::new(-(width / 2.0).floor(), HEALTH_UP + 8.0);
                 Some(image)
             }
@@ -735,7 +797,9 @@ pub fn sync(
         }
     }
 
-    let selected = bodies.iter().find_map(|b| (b.id == play.selected).then_some((b, b.worm()?, play.gauges.get(&b.id)?)));
+    let active = shown.game.active().map(|a| a.worm);
+    let arrow = !shown.game.acted();
+    let selected = bodies.iter().find_map(|b| (Some(b.id) == active).then_some((b, b.worm()?, play.gauges.get(&b.id)?)));
     for (hud, mut sprite, mut transform, mut visibility) in &mut hud {
         // Reel, phase, mirrored, from the worm, z.
         let what = selected.and_then(|(_, worm, gauge)| {
@@ -744,14 +808,14 @@ pub fn sync(
             match *hud {
                 Hud::Sight if aims(worm) => {
                     let phase = gauge.aim + (0x10100 - gauge.sight) * 2;
-                    Some((&art.sight, phase, worm.facing > 0, way * (14.0 + out), 3.0))
+                    Some((&art.sight[worm.team], phase, worm.facing > 0, way * (14.0 + out), 3.0))
                 }
                 // 0x41e970.
                 Hud::Dot(n) if worm.state == State::Charging && n < worm.power >> 12 => {
                     let part = (n * 0x10ccc / 16 + (worm.power & 0xfff)) as f32 / 65536.0;
                     Some((&art.power, n * ONE / 16, false, way * (14.0 + out * part), 2.8 + n as f32 / 100.0))
                 }
-                Hud::Arrow if play.arrow => Some((&art.arrow, ticks * ONE / 50, false, Vec2::Y * ARROW_UP, 3.0)),
+                Hud::Arrow if arrow => Some((&art.arrow[worm.team], ticks * ONE / 50, false, Vec2::Y * ARROW_UP, 3.0)),
                 _ => None,
             }
         });
@@ -786,6 +850,7 @@ mod tests {
     use bevy::input::mouse::MouseButtonInput;
     use bevy::time::TimeUpdateStrategy;
     use bevy::window::PrimaryWindow;
+    use physics::turn::Message;
 
     use super::*;
 
@@ -825,6 +890,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), InputPlugin))
             .init_asset::<Image>()
+            .init_asset::<Mesh>()
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(20)))
             .add_plugins((crate::land_view::plugin(crate::land_view::find().unwrap()), plugin(load().unwrap())));
         let mut window = Window { resolution: (1920, 1080).into(), ..default() };
@@ -836,11 +902,11 @@ mod tests {
     }
 
     fn physics(app: &App) -> &Physics {
-        &app.world().resource::<Shown>().world
+        &app.world().resource::<Shown>().game.world
     }
 
     fn grenades(app: &App) -> usize {
-        physics(app).bodies().iter().filter(|b| b.worm().is_none()).count()
+        physics(app).bodies().iter().filter(|b| matches!(b.kind, Kind::Grenade(_))).count()
     }
 
     /// The entities are those of the bodies.
@@ -849,7 +915,7 @@ mod tests {
         shown.sort();
         let bodies: Vec<u32> = physics(app).bodies().iter().map(|b| b.id).collect();
         assert_eq!(shown, bodies);
-        assert_eq!(count::<Label>(app), bodies.len());
+        assert_eq!(count::<Label>(app), 2 * bodies.len());
     }
 
     /// That the systems get along, and entities follow the world's bodies.
@@ -892,13 +958,61 @@ mod tests {
         assert_eq!(count::<Effect>(app), 0);
     }
 
+    fn game(app: &App) -> &Game {
+        &app.world().resource::<Shown>().game
+    }
+
     fn selected(app: &App) -> &Body {
-        let id = app.world().resource::<Play>().selected;
+        let id = game(app).active().unwrap().worm;
         physics(app).bodies().iter().find(|b| b.id == id).unwrap()
     }
 
     fn state(app: &App) -> State {
         selected(app).worm().unwrap().state
+    }
+
+    /// Changes show at once, and are the worm's own.
+    #[test]
+    fn needs_game_fuse_and_bounce_are_shown() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        let line = |app: &mut App| {
+            let mut query = app.world_mut().query::<(&hud::Item, &Visibility)>();
+            query.iter(app.world()).any(|(i, v)| matches!(i, hud::Item::Text) && *v != Visibility::Hidden)
+        };
+        for _ in 0..500 {
+            if game(app).active().is_some() {
+                break;
+            }
+            app.update();
+        }
+        let first = selected(app).id;
+        for (code, fuse, bounce) in [(KeyCode::Digit5, 5000, 30), (KeyCode::KeyG, 5000, 60)] {
+            key(app, window, code);
+            updates(app, 3);
+            assert_eq!(game(app).text().unwrap().0, Message::Weapon { fuse, bounce });
+            assert!(line(app));
+        }
+        updates(app, 60);
+        assert!(!line(app));
+        press(app, window, KeyCode::Space, ButtonState::Pressed);
+        updates(app, 3);
+        assert!(!line(app));
+        press(app, window, KeyCode::Space, ButtonState::Released);
+        updates(app, 4);
+        let fuse = physics(app).bodies().iter().find_map(|b| match &b.kind {
+            Kind::Grenade(g) => Some(g.fuse),
+            _ => None,
+        });
+        assert!((4800..=5000).contains(&fuse.unwrap()));
+        for _ in 0..3000 {
+            app.update();
+            if game(app).active().is_some_and(|a| a.worm != first) {
+                break;
+            }
+        }
+        let arm = app.world().resource::<Arm>();
+        assert_eq!((arm.fuse, arm.bounce), (3, 30));
     }
 
     #[test]
@@ -922,10 +1036,10 @@ mod tests {
         assert_eq!(state(app), State::Crouching);
         updates(app, 25);
         assert_eq!(state(app), State::Jumping);
-        // Wherever it lands.
+        // Wherever it lands; if it tumbled, it is the next one's turn.
         for _ in 0..1000 {
             app.update();
-            if state(app) == State::Aiming {
+            if game(app).active().is_some() && state(app) == State::Aiming {
                 break;
             }
         }
@@ -935,7 +1049,9 @@ mod tests {
             query.iter(app.world()).filter(|(_, v)| **v != Visibility::Hidden).count()
         };
         // By itself, once it stood for a while.
-        assert_eq!((state(app), hud(app)), (State::Aiming, 1));
+        // The crosshair, and the arrow of one that was not told anything yet.
+        let arrow = !game(app).acted() as usize;
+        assert_eq!((state(app), hud(app)), (State::Aiming, 1 + arrow));
         press(app, window, KeyCode::Space, ButtonState::Pressed);
         updates(app, 20);
         assert_eq!(state(app), State::Charging);
@@ -951,13 +1067,61 @@ mod tests {
         updates(app, 2);
         assert_eq!((grenades(app), physics(app).bodies().len()), (0, WORMS as usize));
         assert_synced(app);
-        let first = selected(app).id;
-        key(app, window, KeyCode::Tab);
-        assert_ne!(selected(app).id, first);
-        for _ in 0..WORMS - 1 {
-            key(app, window, KeyCode::Tab);
+    }
+
+    /// Two turns pass, a worm dies, and a round ends.
+    #[test]
+    fn needs_game_a_round_is_shown() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        let mut turns = Vec::new();
+        let step = |app: &mut App, turns: &mut Vec<u32>| {
+            app.update();
+            assert_synced(app);
+            if let Some(active) = game(app).active()
+                && turns.last() != Some(&active.worm)
+            {
+                turns.push(active.worm);
+            }
+        };
+        let hurt = |app: &mut App, id: u32, size: i32| {
+            let body = physics(app).bodies().iter().find(|b| b.id == id).unwrap();
+            let at = [body.at[0], body.at[1] + 10 * ONE];
+            app.world_mut().resource_mut::<Play>().inputs.push(Input::Explode { at, size });
+        };
+        let number = |app: &mut App| {
+            let mut query = app.world_mut().query::<(&Label, &Visibility)>();
+            query.iter(app.world()).any(|(l, v)| matches!(l, Label::Number) && *v != Visibility::Hidden)
+        };
+        for _ in 0..3 {
+            step(app, &mut turns);
         }
-        assert_eq!(selected(app).id, first);
+        let first = turns[0];
+        for _ in 0..4 {
+            hurt(app, first, 100);
+            step(app, &mut turns);
+        }
+        let mut numbers = 0;
+        while turns.len() < 3 {
+            // Past the hot-seat pause and through the clock.
+            step(app, &mut turns);
+            numbers += number(app) as usize;
+            assert!(physics(app).ticks() < 10_000);
+        }
+        assert!(numbers > 0);
+        assert!(game(app).teams[0].worms[0].gone && !physics(app).bodies().iter().any(|b| b.id == first));
+        assert_ne!(turns[1], turns[2]);
+
+        // The water takes the rest.
+        app.world_mut().resource_mut::<Shown>().game.world.water = 0;
+        while !game(app).ended() {
+            step(app, &mut turns);
+            assert!(physics(app).ticks() < 20_000);
+        }
+        key(app, window, KeyCode::KeyR);
+        app.update();
+        assert!(!game(app).ended() && physics(app).bodies().len() == WORMS as usize);
+        assert_synced(app);
     }
 
     /// Every map has room for them.

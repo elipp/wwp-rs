@@ -2,11 +2,13 @@
 
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
+mod hud;
 mod land_view;
 mod paths;
 mod play;
 mod view;
 mod viewer;
+mod water;
 
 use std::io;
 

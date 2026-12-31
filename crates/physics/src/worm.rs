@@ -1,4 +1,4 @@
-//! `Task_Worm` (0x4191a0, update 0x41a3f0). Offsets are the original's. No ropes, tools, turns or dying.
+//! `Task_Worm` (0x4191a0, update 0x41a3f0). Offsets are the original's. No ropes or tools.
 //! Not all logic randoms are taken: idle fidgets (0x417500) are missing.
 
 use crate::anim::{Queue, REVERSED};
@@ -12,7 +12,7 @@ use crate::world::{Climb, Other, World};
 const COLLIDES: u32 = 0x1083c6;
 pub const HEALTH: i32 = 100;
 /// Scheme +0x5448: 50 times the file's switch at 10, which is off in one built-in scheme only.
-const FALL_DAMAGE: i32 = 50;
+pub const FALL_DAMAGE: i32 = 50;
 const SAFE_FALL: i32 = 7 * ONE;
 /// Faster than this it tumbles.
 const FAST_FALL: i32 = 8 * ONE;
@@ -30,6 +30,10 @@ const AIM_STEP: i32 = 0x200;
 const CHARGE: i32 = 0x369;
 /// Ticks it stands still before it raises the weapon.
 const IDLE: i32 = 24;
+/// Of a floating damage number, a tick.
+const FLOAT: i32 = 0x395;
+/// Of a dying worm's blast.
+const DEATH_SIZE: i32 = 30;
 
 mod anim {
     pub const WALK: u32 = 0x94;
@@ -47,6 +51,7 @@ mod anim {
     pub const GET_UP_HURT: u32 = 0x136;
     pub const RAISE: u32 = 0x145;
     pub const LOWER_EMPTY: u32 = 0x1b7;
+    pub const DIE: u32 = 0x206;
     pub const RISE: u32 = 0x208;
     pub const SINK: u32 = 0x209;
     pub const FALL: u32 = 0x20a;
@@ -74,6 +79,7 @@ pub enum State {
     Sliding = 0x1c,
     Tumbling = 0x1d,
     Flying = 0x1e,
+    Dying = 0x1f,
     Drowning = 0x22,
 }
 
@@ -94,8 +100,13 @@ impl State {
     }
 
     /// Using the weapon. 0x414df0.
-    fn acting(self) -> bool {
+    pub(crate) fn acting(self) -> bool {
         matches!(self, State::Charging | State::Firing | State::Thrown | State::Done)
+    }
+
+    /// Ends its turn. 0x458960.
+    pub(crate) fn out_of_control(self) -> bool {
+        matches!(self, State::Tumbling | State::Flying | State::Dying | State::Drowning)
     }
 
     fn thrown_about(self) -> bool {
@@ -144,6 +155,22 @@ pub struct Worm {
     /// +0x25c.
     pub power: i32,
     pub health: i32,
+    /// As its label has it, until the damage is shown. +0x188.
+    pub shown: i32,
+    /// Not shown yet.
+    pub damage: i32,
+    /// The damage that floats up, and its phase. +0x18c, +0x190.
+    pub number: Option<(i32, i32)>,
+    /// Index of `Game::teams`.
+    pub team: usize,
+    /// 1..=6.
+    pub grave: i32,
+    /// Told to, once it stands. +0x294.
+    pub(crate) dying: bool,
+    /// The retreat is not over. (+0x108.)
+    pub(crate) control: bool,
+    /// May use the weapon. +0x2a0.
+    pub(crate) armed: bool,
     /// How it stands: 1 uphill, -1 downhill. (-(+0x1bc).)
     pub hill: i32,
     /// Where the walking cycle began: it is drawn there, the frames have the way. +0x204.
@@ -180,6 +207,11 @@ pub struct Worm {
 }
 
 impl Worm {
+    /// Its weapon's fuse and bounce can be changed: until the shot. (+0x358, +0x2e0.)
+    pub(crate) fn sets(&self) -> bool {
+        self.armed && !matches!(self.state, State::Thrown | State::Done)
+    }
+
     /// Unit vector, y down. 0x41e6b0.
     pub fn direction(&self, aim: i32) -> [i32; 2] {
         let angle = if self.facing < 0 { 2 * ONE - aim } else { aim } / 2;
@@ -188,7 +220,36 @@ impl Worm {
 
     /// Not below 0.
     fn hurt(&mut self, damage: i32) {
-        self.health = (self.health - damage).max(0);
+        let health = (self.health - damage).max(0);
+        self.damage += self.health - health;
+        self.health = health;
+    }
+
+    /// Message 0x3c.
+    pub(crate) fn weaken(&mut self) {
+        self.hurt((self.health - 1).max(0));
+    }
+
+    /// 0x417170.
+    fn float(&mut self) -> bool {
+        if let Some((_, phase)) = &mut self.number {
+            *phase += FLOAT;
+            if *phase >= ONE {
+                self.number = None;
+            }
+            true
+        } else {
+            self.shown = self.shown.max(self.health);
+            false
+        }
+    }
+
+    /// Message 0x45. 0x415c80.
+    pub(crate) fn show_damage(&mut self) {
+        if self.damage != 0 {
+            self.shown = self.health;
+            self.number = Some((std::mem::take(&mut self.damage), 0));
+        }
     }
 
     /// Into `state`. 0x4206e0.
@@ -205,7 +266,8 @@ impl Worm {
 
     /// 0x41ea90.
     fn follow_aim(&mut self) {
-        if self.anim.id == anim::HOLD {
+        // (+0x27c.) `stand` levels it to put it away.
+        if self.anim.id == anim::HOLD && self.state != State::Standing {
             let phase = self.anim.phase;
             let near = (phase - self.aim).abs() <= 0x16b;
             self.anim.set_phase(if near { self.aim } else { mul(0x4ccc, self.aim) + mul(0xb333, phase) });
@@ -267,6 +329,14 @@ impl World {
             aim: 0x8000,
             power: 0,
             health: HEALTH,
+            shown: HEALTH,
+            damage: 0,
+            number: None,
+            team: 0,
+            grave: 1,
+            dying: false,
+            control: true,
+            armed: true,
             hill: 0,
             base: at[0],
             cycle: -1,
@@ -325,6 +395,7 @@ impl World {
             self.bodies[i].slides = to != State::Jumping;
         }
         self.set_layer(i, to.layer());
+        self.shot |= to == State::Done;
         if to == State::GettingUp && self.worm(i).stuck {
             // Its voice.
             self.random();
@@ -332,6 +403,12 @@ impl World {
         if to == State::Drowning {
             let body = &mut self.bodies[i];
             body.collides = WATER;
+            body.immune = true;
+        }
+        if to == State::Dying {
+            let body = &mut self.bodies[i];
+            body.speed = [0, 0];
+            body.immovable = true;
             body.immune = true;
         }
         let worm = self.worm(i);
@@ -383,8 +460,13 @@ impl World {
             State::Sliding => worm.anim.push(anim::SLIDE),
             State::Tumbling => worm.anim.push(anim::TUMBLE),
             State::Flying => worm.anim.push(anim::FLY),
+            State::Dying => {
+                // Whether it cried.
+                worm.countdown = 0;
+                worm.anim.push(anim::DIE);
+            }
             State::Drowning => {
-                worm.health = 0;
+                worm.hurt(worm.health);
                 worm.anim.push(anim::DROWN);
             }
         }
@@ -401,12 +483,30 @@ impl World {
             let body_id = self.bodies[i].id;
             let Kind::Worm(worm) = &mut self.bodies[i].kind else { continue };
             worm.selected = body_id == id;
+            worm.control = true;
+            worm.armed = true;
             worm.idle = 0;
             // 0x38, 0x2c.
             if !worm.selected && (worm.state.acting() || worm.state == State::Aiming) {
                 self.set_state(i, State::Standing);
             }
         }
+    }
+
+    /// Message 0x47: the shot is out. 0x418830.
+    pub(crate) fn disarm(&mut self, id: u32) {
+        let Some(i) = self.find(id).filter(|&i| self.bodies[i].worm().is_some()) else { return };
+        if self.worm(i).state == State::Aiming {
+            self.set_state(i, State::Standing);
+        }
+        self.worm(i).armed = false;
+    }
+
+    pub(crate) fn worms_mut(&mut self) -> impl Iterator<Item = (u32, &mut Worm)> {
+        self.bodies.iter_mut().filter_map(|b| match &mut b.kind {
+            Kind::Worm(worm) => Some((b.id, worm)),
+            _ => None,
+        })
     }
 
     /// 0x41b310.
@@ -436,7 +536,7 @@ impl World {
             }
             // 0x423320.
             Act::Fire => {
-                if state.ready() {
+                if state.ready() && worm.armed {
                     if state != State::Aiming {
                         self.set_state(i, State::Aiming);
                     }
@@ -451,8 +551,9 @@ impl World {
                     self.set_state(i, State::Firing);
                 }
             }
-            Act::Fuse(ms) => worm.fuse = ms,
-            Act::Bounce(percent) => worm.bounce = percent,
+            Act::Fuse(ms) if worm.sets() => worm.fuse = ms,
+            Act::Bounce(percent) if worm.sets() => worm.bounce = percent,
+            Act::Fuse(_) | Act::Bounce(_) => {}
             Act::Place(at) => {
                 if state != State::Drowning && self.place(i, at) {
                     self.bodies[i].speed = [0, 0];
@@ -464,12 +565,15 @@ impl World {
 
     /// Message 3. 0x41a3f0.
     pub(crate) fn update_worm(&mut self, i: usize) {
-        let depth = self.depth();
+        let (depth, fall_damage) = (self.depth(), self.fall_damage);
         let body = &self.bodies[i];
         let (y, vy, in_water, moving) = (body.at[1], body.speed[1], body.in_water, body.moving());
+        if self.worm(i).float() {
+            self.stir();
+        }
         let worm = self.worm(i);
         worm.follow_aim();
-        if worm.selected && !worm.state.acting() && !moving {
+        if worm.selected && worm.control && worm.armed && !worm.state.acting() && !moving {
             worm.idle += 1;
             if worm.idle > IDLE && worm.state == State::Standing {
                 self.set_state(i, State::Aiming);
@@ -482,13 +586,21 @@ impl World {
             self.bodies[i].gone = true;
             return;
         }
+        if worm.dying && worm.state == State::Standing && !moving {
+            self.set_state(i, State::Dying);
+        }
+        let worm = self.worm(i);
         let (anim, phase) = (worm.anim.id, worm.anim.phase);
+        if worm.state == State::Dying {
+            self.die(i, phase);
+            return;
+        }
         if in_water && worm.state != State::Drowning {
             self.set_state(i, State::Drowning);
         }
         let worm = self.worm(i);
         if matches!(worm.state, State::Jumping | State::Falling | State::Sliding) {
-            worm.fall_damage = FALL_DAMAGE;
+            worm.fall_damage = fall_damage;
             if vy >= FAST_FALL {
                 self.set_state(i, State::Tumbling);
             }
@@ -512,6 +624,27 @@ impl World {
             _ => {}
         }
         self.lean(i);
+        if !self.worm(i).state.ready() {
+            self.stir();
+        }
+    }
+
+    fn die(&mut self, i: usize, phase: i32) {
+        self.stir();
+        let worm = self.worm(i);
+        if phase > 0x435d && worm.countdown == 0 {
+            worm.countdown = 1;
+            // Its voice.
+            self.random();
+        }
+        if phase >= ONE {
+            // 0x4167b0.
+            let look = self.worm(i).grave;
+            let [x, y] = self.bodies[i].at;
+            self.bodies[i].gone = true;
+            self.explode([x, y + 10 * ONE], DEATH_SIZE, 100);
+            self.bury([x, y], look);
+        }
     }
 
     /// What is held. 0x418e90.
@@ -527,7 +660,7 @@ impl World {
             if state == State::Walking {
                 self.set_state(i, State::Standing);
             }
-            if state.ready() || state.acting() {
+            if (state.ready() && self.worm(i).armed) || state.acting() {
                 self.aim(i, if up { AIM_STEP } else { -AIM_STEP });
             }
         } else if state == State::Walking {
@@ -644,7 +777,7 @@ impl World {
                 }
             }
             State::Flying => worm.face(vx),
-            State::Walking | State::Aiming | State::Falling | State::Drowning => {}
+            State::Walking | State::Aiming | State::Falling | State::Dying | State::Drowning => {}
         }
     }
 
@@ -654,7 +787,7 @@ impl World {
         self.random();
         let at = self.bodies[i].at;
         let worm = self.worm(i);
-        let grenade = thrown(at, worm.direction(worm.aim), worm.power, worm.fuse, worm.bounce);
+        let grenade = thrown(at, worm.direction(worm.aim), worm.power, worm.fuse, worm.bounce, Some(worm.team));
         self.launch(grenade);
     }
 

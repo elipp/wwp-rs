@@ -2,11 +2,17 @@
 
 use std::path::PathBuf;
 
+use land::Land;
 use loader::archive::Archive;
 use loader::bank::Bank;
 use loader::img;
+use loader::theme::Theme;
 use physics::anim::INFOS;
+use physics::fixed::ONE;
 use physics::shape::{GRENADE, Shape, WORM};
+use physics::turn::{Game, Scheme};
+use physics::world::{Input, World};
+use physics::worm::Act;
 
 fn game() -> Option<PathBuf> {
     let game = std::env::var_os("WWP_DIR")
@@ -49,4 +55,59 @@ fn needs_game_animations() {
             info.id
         );
     }
+}
+
+/// Random input on every map: nothing panics, every round ends.
+#[test]
+fn needs_game_rounds_end() {
+    let Some(game) = game() else { return };
+    let gfx = Archive::open(&game.join("data/Gfx/Gfx.dir")).unwrap();
+    let shapes = Shape::cut(&img::parse(gfx.get("masks.img").unwrap()).unwrap());
+    let theme = Theme::open(&game.join("data/Custom/Desert")).unwrap();
+    let mut maps: Vec<_> = std::fs::read_dir(game.join("data/Image")).unwrap().map(|e| e.unwrap().path()).collect();
+    maps.retain(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("img")));
+    maps.sort();
+    for (n, path) in maps.iter().enumerate() {
+        let image = img::parse(&std::fs::read(path).unwrap()).unwrap();
+        let land = Land::new(&image, &theme.soil, theme.rim);
+        let bottom = land.bounds().y1;
+        let mut world = World::new(land, shapes.clone(), bottom, n as u32);
+        let mut teams = vec![Vec::new(); 2];
+        let mut dice = n as u32;
+        let mut roll = || {
+            dice = dice.wrapping_mul(0x19660d).wrapping_add(0x3c6ef35f);
+            (dice >> 16) as i32
+        };
+        while teams[1].len() < 4 {
+            let at = [40 + roll() % 1840, 20 + roll() % (bottom - 60)];
+            let Some(id) = world.spawn_worm(at.map(|a| a * ONE)) else { continue };
+            let i = teams[0].len() - teams[1].len();
+            teams[i].push(id);
+        }
+        let scheme = Scheme { hot_seat: 0, turn: 6, round: 40, ..Scheme::default() };
+        let mut game = Game::new(world, scheme, &teams);
+        let (mut held, mut ticks) = (Act::Left, 0);
+        while !game.ended() {
+            let mut inputs = Vec::new();
+            if let Some(active) = game.active() {
+                let mut acts = vec![];
+                match roll() % 128 {
+                    0 => held = Act::Left,
+                    1 => held = Act::Right,
+                    2 => held = Act::Up,
+                    3 => acts.push(Act::Jump),
+                    4 => acts.push(Act::JumpUp),
+                    5 => acts.push(Act::Fire),
+                    6..9 => acts.push(Act::Release),
+                    _ => {}
+                }
+                acts.push(held);
+                inputs.extend(acts.into_iter().map(|act| Input::Worm { id: active.worm, act }));
+            }
+            game.tick(&inputs);
+            ticks += 1;
+            assert!(ticks < 200_000, "{}", path.display());
+        }
+    }
+    assert_eq!(maps.len(), 62);
 }

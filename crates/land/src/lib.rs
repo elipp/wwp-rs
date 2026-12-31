@@ -163,6 +163,16 @@ impl Land {
         Rect { x0: x - r, y0: y - r, x1: x + r + 1, y1: y + r + 1 }.intersect(self.clip)
     }
 
+    /// The water takes these rows, borders too. Returns what changed. vf8, 0x493270.
+    pub fn flood(&mut self, rows: std::ops::Range<i32>) -> Option<Rect> {
+        let r = Rect { y0: rows.start, y1: rows.end, ..self.bounds() }.intersect(self.bounds())?;
+        let (from, to) = (self.index(0, r.y0), self.index(0, r.y1));
+        self.picture[from..to].fill(SKY);
+        self.solid.clear_rows(r.y0..r.y1);
+        self.soil_mask.clear_rows(r.y0..r.y1);
+        Some(r)
+    }
+
     fn paint(&mut self, x: i32, y: i32, color: [u8; 4]) {
         let Rect { x0, y0, x1, y1 } = self.clip;
         if (x0..x1).contains(&x) && (y0..y1).contains(&y) {
@@ -275,6 +285,15 @@ mod tests {
         assert!((0..300).all(|x| land.solid(x, 292)));
     }
 
+    #[test]
+    fn water_takes_rows() {
+        let mut land = land(200);
+        land.add_borders(Borders { left: true, ..Default::default() });
+        assert_eq!(land.flood(298..310), Some(Rect { x0: 0, y0: 298, x1: 300, y1: 300 }));
+        assert_eq!([297, 298, 299].map(|y| (land.solid(0, y), land.solid(150, y))), [(true, true), (false, false), (false, false)]);
+        assert_eq!((land.color(150, 297), land.color(150, 298)), (GROUND, SKY));
+        assert_eq!(land.flood(300..310), None);
+    }
 
     #[test]
     fn edges_and_indestructible() {

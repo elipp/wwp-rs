@@ -10,6 +10,7 @@ pub mod layer {
     pub const WORM: u32 = 2;
     pub const BUSY_WORM: u32 = 3;
     pub const JUMPER: u32 = 4;
+    pub const GRAVE: u32 = 0xb;
     pub const MISSILE: u32 = 0xd;
 }
 
@@ -29,6 +30,15 @@ pub enum Kind {
     Plain,
     Grenade(Grenade),
     Worm(Worm),
+    Grave(Grave),
+}
+
+/// `Task_Cross` (0x40d7a0, 0x40dab0).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grave {
+    /// 1..=6.
+    pub look: i32,
+    pub phase: i32,
 }
 
 /// Offsets are the original's.
