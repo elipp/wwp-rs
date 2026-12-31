@@ -462,7 +462,13 @@ fn choosing_raises_the_weapon_of_one_that_stands() {
     let (mut world, id) = standing(floor, 500);
     world.tick(&[Input::Select(id)]);
     assert_eq!(worm(&world, id).weapon, Weapon::Bazooka);
-    for (weapon, raise, hold) in [(Weapon::Grenade, 0x145, 0x24c), (Weapon::Bazooka, 0x1c0, 0x219)] {
+    for (weapon, raise, hold) in [
+        (Weapon::Grenade, 0x145, 0x24c),
+        (Weapon::Bazooka, 0x1c0, 0x219),
+        (Weapon::ClusterBomb, 0x148, 0x24f),
+        (Weapon::BananaBomb, 0x14b, 0x252),
+        (Weapon::Mortar, 0x1c0, 0x219),
+    ] {
         // Standing, then with the other in its hand.
         world.tick(&[act(id, Act::Choose(weapon))]);
         assert_eq!((worm(&world, id).state, worm(&world, id).anim.id), (State::Aiming, raise));
@@ -497,4 +503,45 @@ fn the_launcher_stays_in_hand_after_the_shot() {
     }
     ids.dedup();
     assert_eq!(ids, [0x219, 0x5c0, 0xc4]);
+}
+
+/// 0x41eb80, 0x4206e0.
+#[test]
+fn a_mortar_is_not_aimed_straight_up() {
+    let (mut world, id) = standing(floor, 500);
+    world.tick(&[Input::Select(id)]);
+    for _ in 0..70 {
+        world.tick(&[act(id, Act::Up)]);
+    }
+    assert_eq!(worm(&world, id).aim, ONE);
+    world.tick(&[act(id, Act::Choose(Weapon::Mortar))]);
+    assert_eq!(worm(&world, id).aim, 0xfc00);
+    world.tick(&[act(id, Act::Up)]);
+    assert_eq!(worm(&world, id).aim, 0xfc00);
+}
+
+/// A mortar's own blast hurts but does not push; its clusters come back from the ground.
+#[test]
+fn a_mortar_scatters_upward() {
+    let (mut world, id) = standing(floor, 500);
+    let throw = Throw { weapon: Weapon::Mortar, at: at(520, 560), angle: 0x8000, power: ONE, fuse: 0, bounce: 30 };
+    world.tick(&[Input::Throw(throw)]);
+    until(&mut world, 10, |w| missiles(w) == 5);
+    assert!(world.bodies()[1..].iter().all(|b| b.speed[1] < 0));
+    let hurt = worm(&world, id);
+    assert!(hurt.health < HEALTH && hurt.health >= HEALTH - 15);
+    assert_eq!(body(&world, id).speed, [0, 0]);
+}
+
+#[test]
+fn a_mortar_fires_at_full_power_at_once() {
+    for charges in [false, true] {
+        let (mut world, id) = standing(floor, 500);
+        world.charge_all = charges;
+        world.tick(&[Input::Select(id), act(id, Act::Choose(Weapon::Mortar))]);
+        world.tick(&[act(id, Act::Fire)]);
+        assert_eq!(worm(&world, id).state == State::Charging, charges);
+        let ticks = until(&mut world, 100, |w| missiles(w) == 1);
+        assert_eq!((ticks == 1, world.bodies()[1].speed), (!charges, [24 * ONE, 0]));
+    }
 }

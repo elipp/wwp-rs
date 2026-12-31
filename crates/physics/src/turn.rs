@@ -34,6 +34,8 @@ pub struct Scheme {
     pub retreat: i32,
     pub show_round: bool,
     pub fall_damage: bool,
+    /// The mortar's power by holding fire, too. Not in the game.
+    pub charge_all: bool,
     /// May switch worms before the first action.
     pub select: bool,
     pub sudden: Sudden,
@@ -54,6 +56,7 @@ impl Default for Scheme {
             retreat: 3,
             show_round: false,
             fall_damage: true,
+            charge_all: false,
             select: false,
             sudden: Sudden::Weak,
             water: 2,
@@ -228,6 +231,7 @@ impl Game {
     /// `teams`: ids of their worms, each team its own alliance.
     pub fn new(mut world: World, scheme: Scheme, teams: &[Vec<u32>]) -> Self {
         world.fall_damage = if scheme.fall_damage { FALL_DAMAGE } else { 0 };
+        world.charge_all = scheme.charge_all;
         for (id, worm) in world.worms_mut() {
             if let Some(team) = teams.iter().position(|t| t.contains(&id)) {
                 worm.team = team;
@@ -358,8 +362,8 @@ impl Game {
                         let row = chosen.filter(|c| c.0 == id).map_or(worm.weapon, |c| c.1).row();
                         let shows = match act {
                             Act::Choose(_) => true,
-                            Act::Fuse(_) => row.fuse == 0,
-                            Act::Bounce(_) => row.bounce == 0,
+                            Act::Fuse(_) => row.shell.fuse == 0,
+                            Act::Bounce(_) => row.shell.bounce == 0,
                             _ => false,
                         };
                         if shows {

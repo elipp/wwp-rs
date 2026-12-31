@@ -1,15 +1,16 @@
 # Runs w2.exe's own missile code in an emulator and writes reference cases for crates/physics/tests/reference.rs:
 #   env -u UV_PROJECT -u UV_PROJECT_ENVIRONMENT uv run -q --no-project --with unicorn scripts/re/py/oracle.py FLIGHTS SEED > FILE
-# Real: weapons' table 0x461410, aim 0x41e6b0, launch 0x421f20, constructor 0x4133f0, step 0x408750 with masks, update 0x413d10.
-# Faked: malloc, messages (0x438150; explosions are noted), effects, sounds of the worm, the fuse's label, the game's struct.
+# Real: weapons' table 0x461410, aim 0x41e6b0, launch 0x421f20, constructor 0x4133f0, step 0x408750 with masks, the missiles' parent
+# (Task_Filter, 0x447ae0) with update 0x413d10, clusters 0x4139d0, destructor 0x414620, craters 0x492ff0.
+# Faked: malloc, messages (0x438150; explosions are noted and dig), effects, sounds of the worm, the fuse's label, the game's struct.
 import random, struct, sys
 from unicorn import *
 from unicorn.x86_const import *
 
 EXE = '/work/assets/game/app/w2.exe'
-HEAP, HEAP_SIZE, STACK, END = 0x10000000, 0x400000, 0x20000000, 0x30000000
+HEAP, HEAP_SIZE, STACK, END = 0x10000000, 0x1000000, 0x20000000, 0x30000000
 W, H = 640, 400
-WEAPONS = {'bazooka': 1, 'grenade': 6}
+WEAPONS = {'bazooka': 1, 'mortar': 3, 'grenade': 6, 'cluster': 7, 'banana': 8}
 GRAVITY = 0x3d70
 s32 = lambda v: (v & 0xffffffff) - ((v & 0x80000000) << 1)
 
@@ -61,19 +62,33 @@ def stub(at, n, f):
         uc.reg_write(UC_X86_REG_EIP, back)
     mu.hook_add(UC_HOOK_CODE, hook, begin=at, end=at)
 
-blasts, gone, launches = [], [], []
+blasts, launches = [], []
 def message(_, a):
     if a[3] == 0x1d:
-        kind, x, y, strength, size = get(a[5], 5)
-        blasts.append((x, y, size, strength))
-    return 1
+        kind, x, y, strength, size, most = get(a[5], 6)
+        blasts.append((x, y, size, strength, most))
+        # Goes on in the land's vf2, `ret 0xc`, in place of itself, `ret 0x18`.
+        sp = mu.reg_read(UC_X86_REG_ESP)
+        put(sp + 0xc, get(sp), size, x >> 16, y >> 16)
+        mu.reg_write(UC_X86_REG_ESP, sp + 0xc)
+        mu.reg_write(UC_X86_REG_ECX, scape)
+        return 0x492ff0
 stub(0x5e052e, 0, lambda _, a: alloc(a[0]))
-stub(0x432510, 0, lambda *_: 0)               # free
-stub(0x438150, 0x18, message)
+stub(0x5e0539, 0, lambda *_: 0)               # free
+def on_message(uc, *_):
+    sp = uc.reg_read(UC_X86_REG_ESP)
+    to = message(0, get(sp + 4, 6))
+    if not to:
+        uc.reg_write(UC_X86_REG_EAX, 1)
+        uc.reg_write(UC_X86_REG_ESP, sp + 4 + 0x18)
+        to = get(sp)
+    uc.reg_write(UC_X86_REG_EIP, to)
+mu.hook_add(UC_HOOK_CODE, on_message, begin=0x438150, end=0x438150)
+stub(0x4922f0, 0x10, lambda *_: 0)            # the changed part of the picture
+stub(0x491f90, 0x10, lambda *_: 0)
 stub(0x43f540, 0x14, lambda *_: 0)            # a bubble
 stub(0x413280, 0, lambda *_: 0)               # the fuse's label
 stub(0x417430, 0, lambda *_: 0)               # the worm's voice
-stub(0x414620, 4, lambda this, _: gone.append(this))
 stub(0x420120, 8, lambda _, a: launches.append(get(a[1], 11)))
 
 # How often rare paths ran.
@@ -84,6 +99,8 @@ def watch(at, name):
 watch(0x407528, 'skips off water')
 watch(0x40a3f0, 'bounces')
 watch(0x412f2b, 'bursts by touch')
+watch(0x4138b0, 'starts in something')
+watch(0x4139d0, 'scatters')
 
 def getpixel(image, x, y): return call(0x404110, image, x, y)
 
@@ -92,15 +109,31 @@ def table():
     scheme = alloc(0x400)
     mu.mem_write(scheme, b'\1' * 0x400)  # the other weapons': only not 0
     mu.mem_write(scheme, bytes([10, 1, 1, 0, 50, 100, 0, 100]))
+    mu.mem_write(scheme + 0x14, bytes([10, 1, 1, 0, 15, 0, 0, 0, 5, 0, 20, 0, 40, 15, 50]))
     mu.mem_write(scheme + 0x30, bytes([10, 1, 1, 0, 50, 100, 10, 0, 0]))
+    mu.mem_write(scheme + 0x3a, bytes([10, 3, 1, 0, 20, 0, 0, 0, 0, 0, 5, 0, 30, 0, 45, 20, 50]))
+    mu.mem_write(scheme + 0x4c, bytes([10, 1, 0, 0, 75, 100, 50, 0, 0, 0, 5, 0, 45, 0, 25, 75, 100]))
     call(0x461410, 0, scheme)
+
+scape = 0
+def landscape():
+    global scape, base
+    scape = alloc(0xd00)
+    call(0x492120, scape)  # circles
+    base = top
+
+def bitmap():
+    image = alloc(0x2c)
+    call(0x401660, image, W, H, 1)
+    put(image, 0x8152cc)
+    return image
 
 row = lambda weapon: 0xa1dd08 + WEAPONS[weapon] * 0x1d4
 
 class Game:
     def __init__(self, rects, water, wind, seed):
         global top
-        top = HEAP
+        top = base
         self.g = g = alloc(0xa000)
         self.scheme = alloc(0x6000)
         mu.mem_write(self.scheme + 0x52a0, bytes([96]))  # friction, %
@@ -124,9 +157,7 @@ class Game:
         call(0x4933c0, mask, 0, 0, 7, 5, 3, 2, image)
         put(g + 0x164 + 2 * 4, mask)
         # The land: its picture is written straight into the bitmap; bit 0 is the leftmost.
-        image = alloc(0x2c)
-        call(0x401660, image, W, H, 1)
-        put(image, 0x8152cc)
+        image = bitmap()
         data, stride = get(image + 0x18, 2)
         rows = [0] * H
         for x0, y0, x1, y1 in rects:
@@ -144,23 +175,40 @@ class Game:
         call(0x407df0, cm, land)
         # In the port the land has no slot of its own in the list of steps.
         put(cm + 0x28, 0)
-        self.parent = alloc(0x100)
-        call(0x4384f0, self.parent, 0)
-        put(self.parent + 0x30, g)
+        # No soil below the picture, which nobody looks at.
+        put(scape + 4, g)
+        put(scape + 0x8f4, bitmap())
+        put(scape + 0x8fc, bitmap(), image)
+        put(scape + 0xc0c, 0, 0, W, H)
+        # Free numbers for missiles' z.
+        put(g + 0x614, *range(256))
+        put(g + 0xa14, 256)
+        root = alloc(0x100)
+        call(0x4384f0, root, 0)
+        put(root + 0x30, g)
+        # The missiles' parent, which passes on message 3.
+        self.parent = alloc(0xa8)
+        call(0x447d00, self.parent, root, 0x17, 0)
+        call(0x447d90, self.parent, 3)
 
     def launch(self, weapon, at, speed, bounce, fuse):
         what = alloc(44)
         put(what, 0, 0, *at, *speed, 0, 0, 0, bounce, fuse)
-        self.m = alloc(0x3f4)
-        call(0x4133f0, self.m, self.parent, row(weapon) + 0x38, what)
+        m = alloc(0x3f4)
+        call(0x4133f0, m, self.parent, row(weapon) + 0x38, what)
+        return m
 
     def step(self): call(0x408750, self.cm)
-    def update(self): call(0x413d10, self.m, 0, 3, 0, 0)
+    def update(self): call(0x447c50, self.parent, 0, 3, 0, 0)
     def after(self):
+        call(0x4383e0, self.parent)
         call(0x4082a0, self.cm)
         put(self.g + 0x5d8, get(self.g + 0x5d8) + 1)
         put(self.g + 0x9480, 0)
-    def state(self): return get(self.m + 0x84, 2) + get(self.m + 0x90, 2) + [get(self.m + 0x8c)] + [self.seed()]
+    def missiles(self):
+        count, at = get(self.parent + 0x14, 2)
+        return [m for m in (get(at + 4 * i) for i in range(count)) if m]
+    def state(self): return [v for m in self.missiles() for v in get(m + 0x84, 2) + get(m + 0x90, 2) + [get(m + 0x8c)]]
     def seed(self): return get(self.g + 0x2210) & 0xffffffff
 
 def direction(angle): return call(0x483ea0, 0, angle), -call(0x483ef0, 0, angle)
@@ -171,7 +219,7 @@ def shots(rng):
     worm = alloc(0x400)
     for weapon in WEAPONS:
         for facing in (-1, 1):
-            for aim in range(0, 0x10001, 0x200):
+            for aim in range(0, 0xfc01 if weapon == 'mortar' else 0x10001, 0x200):
                 ticks, fuse, bounce = rng.randint(1, 74), rng.randint(1, 5), rng.randint(0, 1)
                 put(worm + 0x30, game.g)
                 put(worm + 0x84, 0, 0)
@@ -185,13 +233,12 @@ def shots(rng):
                 put(worm + 0x358, row(weapon))
                 out = alloc(16)
                 call(0x41e6b0, worm, out, out + 4, out + 8, out + 12, 0)
-                launches.clear(); gone.clear(); blasts.clear()
+                launches.clear()
                 call(0x421f20, worm, *get(out, 4))
                 (w,) = launches
                 # High above the land.
-                game.launch(weapon, [W // 2 << 16, 0], w[4:6], w[9], w[10])
-                assert not gone
-                m = game.m
+                m = game.launch(weapon, [W // 2 << 16, 0], w[4:6], w[9], w[10])
+                assert m in game.missiles()
                 print('shot', weapon, aim, facing, ticks, fuse, bounce * 30 + 30, *w[2:6],
                       get(m + 0x388), get(m + 0x70), get(m + 0x74), get(m + 0x5c), get(m + 0x38))
 
@@ -219,28 +266,29 @@ def flight(rng, rects):
     water = rng.choice((10000, 10000, rng.randint(150, H)))
     seed = rng.getrandbits(32)
     game = Game(rects, water, wind, seed)
-    blasts.clear(); gone.clear()
+    burst = False
     speed = [cdecl_free_mul(d, power) * 24 for d in direction(angle)]
     print('flight', weapon, x, y, angle, power, fuse, bounce, wind, water, seed)
     for tick in range(1, 3000):
+        blasts.clear()
         if tick == 1: game.launch(weapon, [x, y], speed, bounce, fuse)
         else: game.step()
-        if not gone: game.update()
+        game.update()
         game.after()
-        if gone:
-            if blasts:
-                (bx, by, size, strength), = blasts
-                print('burst', tick, bx, by, size, strength, game.seed())
-                return weapon, 'burst'
-            print('sunk', tick, game.seed())
-            return weapon, 'sunk'
-        if tick % 10 == 1: print('at', tick, *game.state())
+        for b in blasts: print('burst', tick, *b)
+        burst |= bool(blasts)
+        left = game.missiles()
+        if not left:
+            print('end', tick, game.seed())
+            return weapon, 'burst' if burst else 'sunk'
+        if tick % 10 == 1 or blasts: print('at', tick, game.seed(), *game.state())
     raise Exception('it never ends')
 
 def main():
     flights, seed = int(sys.argv[1]), int(sys.argv[2])
     rng = random.Random(seed)
     table()
+    landscape()
     print('# By scripts/re/py/oracle.py', *sys.argv[1:], 'from w2.exe\'s own code.')
     print('size', W, H)
     shots(rng)

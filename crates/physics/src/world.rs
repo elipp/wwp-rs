@@ -90,6 +90,8 @@ pub struct World {
     pub top: i32,
     /// Of a fall by itself; the scheme's.
     pub fall_damage: i32,
+    /// Ignores `Row::power`: all weapons charge. Not in the game.
+    pub charge_all: bool,
     /// 0: all is at rest. +0x5e8.
     pub(crate) busy: i32,
     /// The last shot is out: message 0x4b.
@@ -116,6 +118,7 @@ impl World {
             rise: None,
             top: TOP,
             fall_damage: FALL_DAMAGE,
+            charge_all: false,
             busy: 0,
             shot: false,
             gravity: GRAVITY,
@@ -246,10 +249,13 @@ impl World {
             }
         }
         // The missiles' parent comes before the teams (0x44a270, 0x44a830), so what a worm throws starts a tick later.
-        for i in 0..self.bodies.len() {
+        // Clusters come at the end and are updated in the same tick (0x447ae0).
+        let mut i = 0;
+        while i < self.bodies.len() {
             if let Kind::Missile(_) = self.bodies[i].kind {
                 self.update_missile(i);
             }
+            i += 1;
         }
         for i in 0..self.bodies.len() {
             if let Kind::Worm(_) = self.bodies[i].kind {
@@ -403,10 +409,11 @@ impl World {
     /// Body `i` ran into `other`. 0x40a910.
     pub(crate) fn meet(&mut self, i: usize, other: Other, side: Side) {
         let layer = self.layer(other);
+        let speed = self.bodies[i].speed;
         // 0x412c50.
         if let Kind::Missile(missile) = &mut self.bodies[i].kind {
-            if missile.weapon.row().triggers & 1 << layer != 0 {
-                missile.burst = true;
+            if missile.shell().triggers & 1 << layer != 0 {
+                missile.hit = Some(speed);
                 return;
             }
             if side == Side::Down {
@@ -547,8 +554,12 @@ impl World {
         }
     }
 
-    /// Message 0x1d: 0x40fac0 for the land, 0x40a2d0 for the bodies.
     pub fn explode(&mut self, at: [i32; 2], size: i32, strength: i32) {
+        self.blast(at, size, strength, 0);
+    }
+
+    /// Message 0x1d: 0x40fac0 for the land, 0x40a2d0 for the bodies. `most`: see `Shell`.
+    pub(crate) fn blast(&mut self, at: [i32; 2], size: i32, strength: i32, most: i32) {
         let crater = self.land.explode(size, at[0] >> 16, at[1] >> 16);
         self.events.push(Event::Explosion { at, size, crater });
         let radius = (2 * size + 4) * ONE;
@@ -572,7 +583,7 @@ impl World {
                 }
                 body.damage += damage;
                 if body.worm().is_some() {
-                    self.worm_is_blasted(i);
+                    self.worm_is_blasted(i, most);
                 }
             }
         }

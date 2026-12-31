@@ -1,5 +1,5 @@
 //! A map with worms on it. Arrows: walk, aim, Enter, Backspace: jump (again while crouching: back, backflip),
-//! F1, F2: bazooka, grenade, Space: power, fire, 1..5: fuse, G: bounce, Tab: next worm (if the scheme lets it),
+//! F1: bazooka, mortar, F2: grenade, cluster bomb, banana bomb (again: the next one), Space: power, fire, 1..5: fuse, G: bounce, Tab: next worm (if the scheme lets it),
 //! W: put it at the cursor. Hold left and pull: throw from nowhere, E: explode at the cursor, [ ]: its size, N/P: map, T: theme, B: indestructible
 //! borders, R: new round,
 //! M: show the solid mask, right drag: pan, wheel: zoom.
@@ -106,7 +106,7 @@ pub fn plugin(maps: Maps) -> impl Fn(&mut App) + Send + Sync + 'static {
                     choose,
                     show.run_if(resource_changed::<Maps>),
                     look,
-                    (play::happen, upload, play::sync, water::flow, hud::update, hud::line).run_if(resource_exists::<Shown>).chain(),
+                    (play::happen, upload, play::sync, play::point, water::flow, hud::update, hud::line).run_if(resource_exists::<Shown>).chain(),
                     title,
                 )
                     .chain(),

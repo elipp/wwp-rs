@@ -186,17 +186,20 @@ fn spawn(
 pub fn name(weapon: Weapon) -> &'static str {
     match weapon {
         Weapon::Bazooka => "Bazooka",
+        Weapon::Mortar => "Mortar",
         Weapon::Grenade => "Grenade",
+        Weapon::ClusterBomb => "Cluster Bomb",
+        Weapon::BananaBomb => "Banana Bomb",
     }
 }
 
 /// `fuse`, `bounce`: the worm's; only shown if the weapon takes them. 0x415a60.
 fn weapon(weapon: Weapon, fuse: i32, bounce: i32) -> String {
     let mut text = name(weapon).to_string();
-    if weapon.row().fuse == 0 {
+    if weapon.row().shell.fuse == 0 {
         text += &format!(", {} Sec", fuse / 1000);
     }
-    if weapon.row().bounce == 0 {
+    if weapon.row().shell.bounce == 0 {
         text += if bounce > 30 { ", MAX Bounce" } else { ", MIN Bounce" };
     }
     text

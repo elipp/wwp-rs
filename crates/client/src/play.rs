@@ -40,9 +40,20 @@ const GRAVE: usize = 0xc;
 const SIGHT: usize = 0;
 const ARROW: usize = 0x12;
 const POWER: usize = 0x275;
+/// First of the teams' colors.
+const POINTER: usize = 0x1e;
+/// How many missiles outside the map are pointed at.
+const POINTERS: usize = 16;
+/// The pointer from the view's edge, its distance's center behind it. 0x411310.
+const POINTER_IN: f32 = 48.0;
+const DISTANCE_BEHIND: f32 = 32.0;
 /// In `water.bnk`.
 const SUNK_BAZOOKA: usize = 28;
 const SUNK_GRENADE: usize = 30;
+const SUNK_MORTAR: usize = 31;
+const SUNK_CLUSTER_BOMB: usize = 32;
+const SUNK_CLUSTER: usize = 33;
+const SUNK_BANANA: usize = 50;
 const SUNK_GRAVE: usize = 5;
 const GRAVES: usize = 6;
 /// Of the power, a tick.
@@ -62,7 +73,11 @@ pub const TEAMS: usize = 2;
 pub const COLORS: [[u8; 4]; TEAMS] = [[255, 64, 64, 255], [96, 128, 255, 255]];
 /// As in `Play::held`.
 const ARROWS: [KeyCode; 4] = [KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::ArrowUp, KeyCode::ArrowDown];
-const WEAPONS: [(KeyCode, Weapon); 2] = [(KeyCode::F1, Weapon::Bazooka), (KeyCode::F2, Weapon::Grenade)];
+/// Pressed again: the next one.
+const WEAPONS: [(KeyCode, &[Weapon]); 2] = [
+    (KeyCode::F1, &[Weapon::Bazooka, Weapon::Mortar]),
+    (KeyCode::F2, &[Weapon::Grenade, Weapon::ClusterBomb, Weapon::BananaBomb]),
+];
 const FUSES: [KeyCode; 5] = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5];
 const WHITE: [u8; 4] = [255; 4];
 /// Of a puff's animation, a tick.
@@ -71,8 +86,9 @@ const WORMS: i32 = 8;
 /// Dots at full power.
 const DOTS: i32 = 16;
 /// Ids of three sprites: level, uphill, downhill. 0x416090.
-const LEANING: [u32; 16] = [
-    0x94, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x1b7, 0x1c0, 0x20d, 0x219, 0x24c, 0x25b,
+const LEANING: [u32; 20] = [
+    0x94, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x148, 0x14b, 0x1b7, 0x1c0, 0x20d, 0x219, 0x24c,
+    0x24f, 0x252, 0x25b,
 ];
 const WALK: u32 = 0x94;
 const FLY: u32 = 0xa0;
@@ -107,7 +123,7 @@ pub fn load() -> io::Result<Files> {
         hud: hud::load(&gfx)?,
         waves: water::load(&water)?,
     };
-    if files.main.anims.len() <= POWER || files.water.anims.len() <= SUNK_GRENADE {
+    if files.main.anims.len() <= POWER || files.water.anims.len() <= SUNK_BANANA {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "sprites are missing"));
     }
     Ok(files)
@@ -152,8 +168,11 @@ impl Reel {
 #[derive(Resource)]
 pub struct Art {
     pub shapes: Vec<Shape>,
-    /// In flight, in water.
-    missiles: HashMap<Weapon, [Reel; 2]>,
+    /// In flight, in water; by `Shell::sprite`.
+    missiles: HashMap<usize, [Reel; 2]>,
+    /// By team.
+    pointers: Vec<Reel>,
+    white: Font,
     trail: Reel,
     pow: Vec<Reel>,
     blast: Vec<Reel>,
@@ -202,6 +221,16 @@ pub struct Play {
     held: [bool; 4],
     tapped: [bool; 4],
     gauges: HashMap<u32, Gauge>,
+}
+
+impl Play {
+    /// World; the original does not draw between ticks. And its angle.
+    fn place(&self, body: &Body, part: f32) -> (Vec2, i32) {
+        let (from, angle) =
+            self.before.iter().find(|b| b.0 == body.id).map_or((body.at, body.angle), |&(_, at, angle)| (at, angle));
+        let mix = |a: i32, b: i32| a as f32 + (b as f32 - a as f32) * part;
+        (world_at(from).lerp(world_at(body.at), part), mix(angle, body.angle) as i32)
+    }
 }
 
 /// What is drawn of a worm and runs after its real value. 16.16.
@@ -253,14 +282,21 @@ pub fn focus(game: &Game) -> Option<Vec2> {
     let bodies = game.world.bodies();
     let active = game.active().and_then(|a| bodies.iter().find(|b| b.id == a.worm));
     let dying = |b: &&Body| b.worm().is_some_and(|w| w.state == State::Dying);
+    // The middle of all of them.
+    let missiles = bodies.iter().filter(|b| matches!(b.kind, Kind::Missile(_))).map(|b| world_at(b.at));
+    let area = missiles.fold(None, |area: Option<Rect>, at| {
+        Some(area.map_or(Rect::from_corners(at, at), |area| area.union_point(at)))
+    });
+    if let Some(area) = area {
+        return Some(area.center());
+    }
     let body = bodies
         .iter()
-        .rfind(|b| matches!(b.kind, Kind::Missile(_)))
-        .or_else(|| bodies.iter().find(dying))
+        .find(dying)
         .or(active.filter(|b| b.moving()))
         .or_else(|| bodies.iter().find(|b| b.moving()))
         .or(active)?;
-    Some(Vec2::new(body.at[0] as f32, -body.at[1] as f32) / 65536.0)
+    Some(world_at(body.at))
 }
 
 /// Highest place to stand in a column, a little above the water.
@@ -295,6 +331,13 @@ pub enum Hud {
 
 #[derive(Component)]
 pub struct PowerBar;
+
+/// At a missile outside the map, by number; always there, hidden if not needed.
+#[derive(Component)]
+pub enum Pointer {
+    Arrow(usize),
+    Distance(usize),
+}
 
 /// A sprite that plays once. In game pixels and ticks, y down.
 #[derive(Component)]
@@ -367,6 +410,9 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
                 for hud in [Hud::Sight, Hud::Arrow].into_iter().chain((0..DOTS).map(Hud::Dot)) {
                     commands.spawn((hud, Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden));
                 }
+                for pointer in (0..POINTERS).flat_map(|n| [Pointer::Arrow(n), Pointer::Distance(n)]) {
+                    commands.spawn((pointer, Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden));
+                }
             })
             .add_systems(
                 RunFixedMainLoop,
@@ -392,14 +438,17 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         (from..from + count).map(|i| Reel::new(&files.main, i, images)).collect()
     };
     let (pow, blast, flash, smoke) = (reels(POW, 4), reels(BLAST, 4), reels(FLASH, 4), reels(SMOKE, 3));
-    let missiles = Weapon::ALL.map(|weapon| {
-        let sunk = match weapon {
-            Weapon::Bazooka => SUNK_BAZOOKA,
-            Weapon::Grenade => SUNK_GRENADE,
-        };
-        let flying = Reel::new(&files.main, weapon.row().sprite - 2, images);
-        (weapon, [flying, Reel::new(&files.water, sunk, images)])
-    });
+    let pointers = reels(POINTER, TEAMS);
+    // 0x458dc0.
+    let missiles = [
+        (0x3c, SUNK_BAZOOKA),
+        (0x3e, SUNK_GRENADE),
+        (0x3f, SUNK_BANANA),
+        (0x40, SUNK_MORTAR),
+        (0x41, SUNK_CLUSTER_BOMB),
+        (0x42, SUNK_CLUSTER),
+    ]
+    .map(|(sprite, sunk)| (sprite, [Reel::new(&files.main, sprite - 2, images), Reel::new(&files.water, sunk, images)]));
     let trail = Reel::new(&files.main, TRAIL, images);
     let [white, red] = &files.fonts;
     let labels = [(white, WHITE), (red, WHITE), (red, RED)]
@@ -431,6 +480,8 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     Art {
         shapes: files.shapes.clone(),
         missiles: missiles.into(),
+        pointers,
+        white: white.clone(),
         trail,
         pow,
         blast,
@@ -470,6 +521,11 @@ pub fn label(font: &Font, text: &[u8], border: [u8; 4]) -> Image {
     view::rgba(width, height, data)
 }
 
+/// The game's 16.16 to world.
+fn world_at(at: [i32; 2]) -> Vec2 {
+    Vec2::new(at[0] as f32, -at[1] as f32) / 65536.0
+}
+
 /// World to the game's 16.16.
 fn to_game(at: Vec2) -> [i32; 2] {
     [(at.x * 65536.0) as i32, (-at.y * 65536.0) as i32]
@@ -486,9 +542,10 @@ fn aim(
     mut arm: ResMut<Arm>,
     mut play: ResMut<Play>,
 ) {
-    for (key, weapon) in WEAPONS {
+    for (key, row) in WEAPONS {
         if keys.just_pressed(key) {
-            arm.weapon = weapon;
+            let next = row.iter().position(|&w| w == arm.weapon).map_or(0, |i| (i + 1) % row.len());
+            arm.weapon = row[next];
         }
     }
     for (i, key) in FUSES.into_iter().enumerate() {
@@ -622,12 +679,12 @@ fn trail(mut commands: Commands, art: Res<Art>, shown: Res<Shown>, play: Res<Pla
     let tick = world.ticks();
     for body in world.bodies() {
         let Kind::Missile(missile) = &body.kind else { continue };
-        // One that was fired in this tick has had no update yet.
-        let new = !play.before.iter().any(|b| b.0 == body.id);
+        // One that was fired in this tick has had no update yet; a cluster has.
+        let new = !missile.cluster && !play.before.iter().any(|b| b.0 == body.id);
         if new || body.in_water || body.at[1] >> 16 >= world.water {
             continue;
         }
-        let rate = missile.weapon.row().trail;
+        let rate = missile.shell().trail;
         for _ in (tick - 1) * rate / 25..tick * rate / 25 {
             let effect = Effect {
                 reel: art.trail.clone(),
@@ -793,16 +850,12 @@ pub fn sync(
 ) {
     let bodies = shown.game.world.bodies();
     let ticks = shown.game.world.ticks();
-    // The original does not draw between ticks.
     let part = time.overstep_fraction();
     // To whole physical pixels, like the camera.
     let round = |at: Vec2| (at * controls.zoom).round() / controls.zoom;
     let place = |body: &Body| {
-        let (from, angle) =
-            play.before.iter().find(|b| b.0 == body.id).map_or((body.at, body.angle), |&(_, at, angle)| (at, angle));
-        let mix = |a: i32, b: i32| a as f32 + (b as f32 - a as f32) * part;
-        let at = Vec2::new(mix(from[0], body.at[0]), -mix(from[1], body.at[1])) / 65536.0;
-        (round(at), mix(angle, body.angle) as i32)
+        let (at, angle) = play.place(body, part);
+        (round(at), angle)
     };
     let look = |body: &Body| {
         let (at, angle) = place(body);
@@ -813,8 +866,8 @@ pub fn sync(
                 (reel.and_then(|r| r.at(grave.phase)), false, None)
             }
             Kind::Missile(missile) => {
-                let [flying, sunk] = &art.missiles[&missile.weapon];
-                let frame = match missile.weapon.row().faces {
+                let [flying, sunk] = &art.missiles[&missile.shell().sprite];
+                let frame = match missile.shell().faces {
                     _ if body.in_water => sunk.at(0),
                     Faces::Angle => flying.at(angle),
                     // 0: up, clockwise. 0x411510.
@@ -867,7 +920,7 @@ pub fn sync(
                 at = Vec2::new(-(width / 2.0).floor(), up.floor() + 8.0);
                 Some(image)
             }),
-            Some(Body { kind: Kind::Missile(m), in_water: false, .. }) if m.fuse < m.weapon.row().countdown => {
+            Some(Body { kind: Kind::Missile(m), in_water: false, .. }) if m.fuse < m.shell().countdown => {
                 let kind = if m.fuse >= 3000 { 0 } else { 1 + (ticks / 25 & 1) as usize };
                 ((m.fuse + 999) / 1000 - 1).try_into().ok().and_then(|i: usize| art.labels[kind].get(i))
             }
@@ -926,6 +979,66 @@ pub fn sync(
         sprite.custom_size = Some(Vec2::new(BAR * charge.power as f32 / 65536.0, 3.0));
         transform.translation = charge.from.extend(3.0);
         transform.rotation = Quat::from_rotation_z((charge.to - charge.from).to_angle());
+    }
+}
+
+/// Missiles that are over the map's top or beside it, and out of view. After the camera moved. 0x411310.
+/// (There the view's edge is the end of the camera's range, 2046 px outside, which a shot up never reaches.)
+pub fn point(
+    time: Res<Time<Fixed>>,
+    art: Res<Art>,
+    controls: Res<Controls>,
+    shown: Res<Shown>,
+    play: Res<Play>,
+    window: Single<&Window>,
+    camera: Single<&Transform, (With<Camera2d>, Without<Pointer>)>,
+    mut images: ResMut<Assets<Image>>,
+    mut distances: Local<HashMap<i32, (Handle<Image>, Vec2)>>,
+    mut pointers: Query<(&Pointer, &mut Sprite, &mut Transform, &mut Visibility)>,
+) {
+    let world = &shown.game.world;
+    let width = world.land.bounds().x1 as f32;
+    let view = Rect::from_center_size(camera.translation.truncate(), window.physical_size().as_vec2() / controls.zoom);
+    let edge = view.inflate(-POINTER_IN.min(view.half_size().min_element()));
+    let part = time.overstep_fraction();
+    let outside: Vec<_> = world
+        .bodies()
+        .iter()
+        .filter_map(|body| {
+            let Kind::Missile(missile) = &body.kind else { return None };
+            let at = play.place(body, part).0;
+            let out = at.y > 0.0 || at.x < 0.0 || at.x > width;
+            (out && !body.in_water && !view.contains(at)).then(|| {
+                let way = Vec2::new(body.speed[0] as f32, -body.speed[1] as f32).normalize_or_zero();
+                (at, at.clamp(edge.min, edge.max), way, missile.team.unwrap_or(0))
+            })
+        })
+        .take(POINTERS)
+        .collect();
+    let round = |at: Vec2| (at * controls.zoom).round() / controls.zoom;
+    for (pointer, mut sprite, mut transform, mut visibility) in &mut pointers {
+        let (Pointer::Arrow(n) | Pointer::Distance(n)) = *pointer;
+        let what = outside.get(n).and_then(|&(at, from, way, team)| {
+            if let Pointer::Arrow(_) = pointer {
+                // Frame 0 points down, then counterclockwise.
+                let phase = if way == Vec2::ZERO { 0.0 } else { 0.5 - way.x.atan2(way.y) / std::f32::consts::TAU };
+                let frame = art.pointers[team].at((phase * 65536.0) as i32)?;
+                return Some((frame.image.clone(), round(from) + frame.offset, 3.6));
+            }
+            let distance = (at - from).length() as i32 / 10;
+            let (image, size) = distances.entry(distance).or_insert_with(|| {
+                let image = label(&art.white, distance.to_string().as_bytes(), WHITE);
+                let size = image.size_f32();
+                (images.add(image), size)
+            });
+            let corner = Vec2::new(-size.x, size.y) / 2.0;
+            Some((image.clone(), round(from - way * DISTANCE_BEHIND + corner), 3.5))
+        });
+        visibility.set_if_neq(if what.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+        if let Some((image, at, z)) = what {
+            sprite.image = image;
+            transform.translation = at.extend(z);
+        }
     }
 }
 
@@ -1158,6 +1271,79 @@ mod tests {
         assert!(puffs(app) > 0);
         updates(app, 1);
         assert_eq!(puffs(app), 0);
+    }
+
+    /// The next one in the key's row each time, and what a banana bomb scatters is shown.
+    #[test]
+    fn needs_game_clusters_are_shown() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        while game(app).active().is_none() {
+            app.update();
+        }
+        for (code, weapon) in [
+            (KeyCode::F1, Weapon::Mortar),
+            (KeyCode::F1, Weapon::Bazooka),
+            (KeyCode::F2, Weapon::Grenade),
+            (KeyCode::F2, Weapon::ClusterBomb),
+            (KeyCode::F2, Weapon::BananaBomb),
+        ] {
+            key(app, window, code);
+            updates(app, 2);
+            assert_eq!(selected(app).worm().unwrap().weapon, weapon);
+        }
+        key(app, window, KeyCode::Digit1);
+        click(app, window, ButtonState::Pressed);
+        updates(app, 10);
+        click(app, window, ButtonState::Released);
+        let mut most = 0;
+        for _ in 0..600 {
+            app.update();
+            assert_synced(app);
+            most = most.max(missiles(app));
+        }
+        assert_eq!((most, missiles(app)), (5, 0));
+    }
+
+    /// Straight up from the sky: an arrow at the view's top while it is above, then none.
+    #[test]
+    fn needs_game_a_missile_above_the_map_is_pointed_at() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        let shown = |app: &mut App| {
+            let mut query = app.world_mut().query::<(&Pointer, &Transform, &Visibility)>();
+            let shown = query.iter(app.world()).filter(|(.., v)| **v != Visibility::Hidden);
+            shown.map(|(p, t, _)| (matches!(p, Pointer::Arrow(_)), t.translation.truncate())).collect::<Vec<_>>()
+        };
+        app.world_mut().resource_mut::<Shown>().game.world.wind = 0;
+        click(app, window, ButtonState::Pressed);
+        // At full power it goes by itself.
+        while missiles(app) == 0 {
+            assert_eq!(shown(app), []);
+            app.update();
+        }
+        let zoom = app.world().resource::<Controls>().zoom;
+        let mut pointed = 0;
+        while missiles(app) == 1 {
+            app.update();
+            let mut query = app.world_mut().query_filtered::<&Transform, With<Camera2d>>();
+            let top = query.single(app.world()).unwrap().translation.y + 540.0 / zoom;
+            let at = physics(app).bodies().iter().find(|b| matches!(b.kind, Kind::Missile(_))).map(|b| world_at(b.at));
+            let shown = shown(app);
+            // (It is drawn up to a tick behind.)
+            let far = at.is_some_and(|at| at.y > top + 25.0);
+            let near = at.is_none_or(|at| at.y < top - 25.0);
+            assert!((!far || shown.len() == 2) && (!near || shown.is_empty()), "{at:?} {top} {shown:?}");
+            for (arrow, place) in &shown {
+                // Up to half the sprite off.
+                let from = if *arrow { 0.0 } else { 32.0 + 32.0 };
+                assert!((place.y - (top - POINTER_IN)).abs() <= 30.0 + from, "{place} {top}");
+            }
+            pointed += !shown.is_empty() as usize;
+        }
+        assert!(pointed > 50, "{pointed}");
+        updates(app, 2);
+        assert_eq!(shown(app), []);
     }
 
     #[test]

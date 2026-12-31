@@ -11,6 +11,7 @@ use crate::anim::Cel;
 use crate::bytes::Reader;
 use crate::pixels::{Palette, Pixels};
 
+#[derive(Clone)]
 pub struct Font {
     pub palette: Palette,
     pub height: usize,

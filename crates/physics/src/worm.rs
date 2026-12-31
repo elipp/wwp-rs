@@ -158,6 +158,8 @@ pub struct Worm {
     pub shown: i32,
     /// Not shown yet.
     pub damage: i32,
+    /// Of it, by blasts that have a limit. +0x21c.
+    limited: i32,
     /// The damage that floats up, and its phase. +0x18c, +0x190.
     pub number: Option<(i32, i32)>,
     /// Index of `Game::teams`.
@@ -247,6 +249,7 @@ impl Worm {
 
     /// Message 0x45. 0x415c80.
     pub(crate) fn show_damage(&mut self) {
+        self.limited = 0;
         if self.damage != 0 {
             self.shown = self.health;
             self.number = Some((std::mem::take(&mut self.damage), 0));
@@ -256,6 +259,7 @@ impl Worm {
     /// Into `state`. 0x4206e0.
     fn raise(&mut self, from: State) {
         self.power = 0;
+        self.aim = self.aim.min(self.weapon.row().highest);
         if from != State::Done {
             let hand = &self.weapon.row().hand;
             self.anim.clear();
@@ -331,6 +335,7 @@ impl World {
             health: HEALTH,
             shown: HEALTH,
             damage: 0,
+            limited: 0,
             number: None,
             team: 0,
             grave: 1,
@@ -488,6 +493,9 @@ impl World {
             let body_id = self.bodies[i].id;
             let Kind::Worm(worm) = &mut self.bodies[i].kind else { continue };
             worm.selected = body_id == id;
+            if worm.selected {
+                worm.limited = 0;
+            }
             worm.control = true;
             worm.armed = true;
             worm.idle = 0;
@@ -547,8 +555,9 @@ impl World {
                     }
                     // Its voice.
                     self.random();
-                    self.worm(i).power = 0;
-                    self.set_state(i, State::Charging);
+                    let fixed = self.worm(i).weapon.row().power.filter(|_| !self.charge_all);
+                    self.worm(i).power = fixed.unwrap_or(0) * ONE / 100;
+                    self.set_state(i, if fixed.is_some() { State::Firing } else { State::Charging });
                 }
             }
             Act::Release => {
@@ -692,7 +701,7 @@ impl World {
             self.set_state(i, State::Aiming);
         }
         let worm = self.worm(i);
-        worm.aim = ((worm.aim + by) & !(AIM_STEP - 1)).clamp(0, ONE);
+        worm.aim = ((worm.aim + by) & !(AIM_STEP - 1)).clamp(0, worm.weapon.row().highest);
     }
 
     /// 0x418c80.
@@ -811,7 +820,7 @@ impl World {
         let ahead = weapon.row().ahead;
         let start = [at[0] + direction[0] * ahead, at[1] + direction[1] * ahead];
         let missile = thrown(weapon, start, direction, worm.power, worm.fuse, worm.bounce, Some(worm.team));
-        self.launch(missile, weapon);
+        self.launch(missile);
     }
 
     /// Which of three sprites; looks only.
@@ -944,12 +953,53 @@ impl World {
     }
 
     /// After an explosion's push; `Body::damage` has what it does. 0x41b310, case 0x1d.
-    pub(crate) fn worm_is_blasted(&mut self, i: usize) {
+    pub(crate) fn worm_is_blasted(&mut self, i: usize, most: i32) {
         let body = &mut self.bodies[i];
-        let damage = std::mem::take(&mut body.damage);
+        let mut damage = std::mem::take(&mut body.damage);
         let [vx, vy] = body.speed;
+        if most != 0 {
+            let worm = self.worm(i);
+            damage = damage.min(most - worm.limited);
+            if damage < 1 {
+                return;
+            }
+            worm.limited += damage;
+        }
         self.worm(i).hurt(damage);
         self.set_state(i, if vx.abs() + vy.abs() < 7 * ONE { State::Tumbling } else { State::Flying });
         self.worm(i).face(vx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use land::Land;
+    use loader::img::Img;
+    use loader::pixels::{Palette, Pixels};
+
+    use super::*;
+    use crate::shape::Shape;
+
+    /// The limit is for all of them together, until the damage is shown; what has none is not counted.
+    #[test]
+    fn blasts_with_a_limit() {
+        let img = |size| Img { palette: Palette::default(), pixels: Pixels::new(size, size) };
+        let shapes = vec![Shape::full(9, 16, [4, 9]); 4];
+        let mut world = World::new(Land::new(&img(256), &img(256), [0; 4]), shapes, 10000, 0);
+        let at = [100 * ONE, 100 * ONE];
+        let id = world.spawn_worm(at).unwrap();
+        let mut lost = |most, shown| {
+            let i = world.find(id).unwrap();
+            if shown {
+                world.worm(i).show_damage();
+            }
+            world.worm(i).health = HEALTH;
+            world.bodies[i].at = at;
+            world.bodies[i].speed = [0, 0];
+            world.blast(at, 20, 100, most);
+            (HEALTH - world.worm(i).health, world.bodies[i].speed)
+        };
+        assert_eq!([lost(50, false), lost(0, false), lost(50, false), lost(50, false)].map(|l| l.0), [20, 20, 20, 10]);
+        assert_eq!([lost(50, false), lost(0, false), lost(50, true)].map(|l| l.0), [0, 20, 20]);
     }
 }

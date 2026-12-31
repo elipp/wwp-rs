@@ -25,8 +25,8 @@ fn world([width, height]: [usize; 2], rects: &[i64], water: i32, seed: u32) -> W
     World::new(Land::new(&image, &soil, [0; 4]), vec![missile.clone(), missile.clone(), missile, worm], water, seed)
 }
 
-fn missile(world: &World) -> Option<&Body> {
-    world.bodies().iter().find(|b| matches!(b.kind, Kind::Missile(_)))
+fn missiles(world: &World) -> impl Iterator<Item = &Body> {
+    world.bodies().iter().filter(|b| matches!(b.kind, Kind::Missile(_)))
 }
 
 fn lines() -> String {
@@ -39,7 +39,10 @@ fn lines() -> String {
 fn weapon(name: &str) -> Weapon {
     match name {
         "bazooka" => Weapon::Bazooka,
+        "mortar" => Weapon::Mortar,
         "grenade" => Weapon::Grenade,
+        "cluster" => Weapon::ClusterBomb,
+        "banana" => Weapon::BananaBomb,
         _ => panic!("{name}"),
     }
 }
@@ -60,6 +63,8 @@ fn shots() {
         let [aim, facing, ticks, fuse, bounce, expected @ ..] = &numbers(words)[..] else { panic!("{line}") };
         // Nothing but a line to stand on, too short to be in a shot's way.
         let mut world = world([400, 300], &[194, 200, 207, 201], 10000, 0);
+        // The file has the mortar at all powers.
+        world.charge_all = true;
         let id = world.spawn_worm([200 * ONE, 150 * ONE]).unwrap();
         let mut act = |acts: &[Act]| {
             world.tick(&acts.iter().map(|&act| Input::Worm { id, act }).collect::<Vec<_>>());
@@ -76,7 +81,7 @@ fn shots() {
         act(&[Act::Release]);
         act(&[]);
         let from = world.bodies()[0].at;
-        let body = missile(&world).unwrap_or_else(|| panic!("{line}"));
+        let body = missiles(&world).next().unwrap_or_else(|| panic!("{line}"));
         let Kind::Missile(m) = &body.kind else { unreachable!() };
         let [x, y] = body.at;
         let [vx, vy] = body.speed;
@@ -97,14 +102,15 @@ fn shots() {
     assert!(count > 0);
 }
 
-/// Over random land, through wind and water: every tenth tick, and how it ends.
+/// Over random land, through wind and water, clusters too: all explosions, all missiles every tenth tick and after each
+/// explosion, and when the last one is gone.
 #[test]
 fn flights() {
     let text = lines();
     let (mut size, mut rects) = ([0; 2], Vec::new());
     let (mut flight, mut tick, mut count) = ("", 0, 0);
     let mut flying: Option<World> = None;
-    // Of the last tick.
+    // Of the last tick, those not compared yet.
     let mut events = Vec::new();
     for line in text.lines() {
         let (what, rest) = line.split_once(' ').unwrap();
@@ -122,39 +128,34 @@ fn flights() {
                 new.wind = wind;
                 let throw = Throw { weapon, at: [x, y], angle, power, fuse, bounce };
                 events = new.tick(&[Input::Throw(throw)]);
+                events.reverse();
                 (flight, tick) = (line, 1);
                 flying = Some(new);
             }
-            "at" | "burst" | "sunk" => {
+            "at" | "burst" | "end" => {
                 let world = flying.as_mut().unwrap_or_else(|| panic!("ended early: {flight}\n{line}"));
                 let expected = numbers(words);
                 while tick < expected[0] {
                     assert_eq!(events, [], "at {tick}: {flight}\n{line}");
-                    assert!(missile(world).is_some(), "gone at {tick}: {flight}\n{line}");
+                    assert!(missiles(world).count() > 0, "gone at {tick}: {flight}\n{line}");
                     events = world.tick(&[]);
+                    events.reverse();
                     tick += 1;
                 }
-                let seed = world.seed() as i64;
-                if what == "at" {
-                    let body = missile(world).unwrap_or_else(|| panic!("gone: {flight}\n{line}"));
-                    let ([x, y], [vx, vy]) = (body.at, body.speed);
-                    let ours = [x, y, vx, vy, body.angle].map(i64::from);
-                    assert_eq!((&ours[..], seed), (&expected[1..6], expected[6]), "{flight}\n{line}");
-                    assert_eq!(events, [], "{flight}\n{line}");
+                if what == "burst" {
+                    let Some(Event::Explosion { at: [x, y], size, .. }) = events.pop() else {
+                        panic!("no explosion: {flight}\n{line}")
+                    };
+                    assert_eq!([x, y, size].map(i64::from), expected[1..4], "{flight}\n{line}");
                     continue;
                 }
-                assert!(missile(world).is_none(), "still there: {flight}\n{line}");
-                if what == "burst" {
-                    let [_, x, y, size, _, end] = expected[..] else { panic!("{line}") };
-                    let [Event::Explosion { at, size: ours, .. }] = events[..] else {
-                        panic!("{events:?} {flight}\n{line}")
-                    };
-                    assert_eq!((at.map(i64::from), ours as i64, seed), ([x, y], size, end), "{flight}\n{line}");
-                } else {
-                    assert_eq!((&events[..], seed), (&[][..], expected[1]), "{flight}\n{line}");
+                assert_eq!(events, [], "{flight}\n{line}");
+                let ours = missiles(world).flat_map(|b| [b.at[0], b.at[1], b.speed[0], b.speed[1], b.angle].map(i64::from));
+                assert_eq!((ours.collect(), world.seed() as i64), (expected[2..].to_vec(), expected[1]), "{flight}\n{line}");
+                if what == "end" {
+                    flying = None;
+                    count += 1;
                 }
-                flying = None;
-                count += 1;
             }
             _ => {}
         }
