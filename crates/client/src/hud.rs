@@ -78,6 +78,29 @@ impl Material2d for Gauge {
     }
 }
 
+/// As in `dissolve.wesl`.
+#[derive(Asset, AsBindGroup, Clone, TypePath)]
+pub struct Dissolve {
+    #[uniform(0)]
+    phase: UVec4,
+    #[texture(1)]
+    label: Handle<Image>,
+}
+
+impl Material2d for Dissolve {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://client/dissolve.wesl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode2d {
+        AlphaMode2d::Blend
+    }
+}
+
+/// The line of text; what its image was made of, and its size.
+#[derive(Component, Default)]
+pub struct Line(Option<(Option<usize>, String, Vec2)>);
+
 /// What the wind's gauge shows; runs after the world's.
 #[derive(Resource, Default)]
 pub struct Wind {
@@ -97,15 +120,12 @@ impl Wind {
 enum Face {
     Large(bool),
     Digits,
-    /// A team's color, or white.
-    Text(Option<usize>),
 }
 
 #[derive(Component, Clone, Copy)]
 pub enum Item {
     Clock,
     Round,
-    Text,
     Name(usize),
     Bar(usize),
 }
@@ -121,7 +141,8 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
     let files = std::sync::Mutex::new(Some(files));
     move |app| {
         embedded_asset!(app, "wind.wesl");
-        app.add_plugins(Material2dPlugin::<Gauge>::default())
+        embedded_asset!(app, "dissolve.wesl");
+        app.add_plugins((Material2dPlugin::<Gauge>::default(), Material2dPlugin::<Dissolve>::default()))
             .init_resource::<Wind>()
             .insert_resource(Fonts(files.lock().unwrap().take().expect("the plugin is built once")))
             .add_systems(Startup, spawn);
@@ -134,15 +155,24 @@ fn spawn(
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<Gauge>>,
+    mut dissolves: ResMut<Assets<Dissolve>>,
 ) {
     let teams = (0..TEAMS).flat_map(|t| [Item::Name(t), Item::Bar(t)]);
-    for item in [Item::Clock, Item::Round, Item::Text].into_iter().chain(teams) {
+    for item in [Item::Clock, Item::Round].into_iter().chain(teams) {
         commands.spawn((item, Drawn::default(), Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden));
     }
     let [left, right] = [0, 1].map(|i| {
         let Img { palette, pixels } = &fonts.0.wind[i];
         images.add(view::rgba(pixels.width, pixels.height, pixels.rgba(palette)))
     });
+    let label = images.add(view::rgba(1, 1, vec![0; 4]));
+    commands.spawn((
+        Line::default(),
+        Mesh2d(meshes.add(Rectangle::from_size(Vec2::ONE))),
+        MeshMaterial2d(dissolves.add(Dissolve { phase: UVec4::ZERO, label })),
+        Transform::default(),
+        Visibility::Hidden,
+    ));
     let uniform = Uniform { size: GAUGE, ..default() };
     commands.spawn((
         Mesh2d(meshes.add(Rectangle::from_size(GAUGE))),
@@ -155,6 +185,86 @@ fn spawn(
 /// 0x415a60.
 fn weapon(fuse: i32, bounce: i32) -> String {
     format!("Grenade, {} Sec, {} Bounce", fuse / 1000, if bounce > 30 { "MAX" } else { "MIN" })
+}
+
+/// The window in the HUD's pixels.
+struct Screen {
+    physical: Vec2,
+    /// Physical pixels to one of the HUD's.
+    zoom: f32,
+    size: Vec2,
+    camera: Vec2,
+    world_zoom: f32,
+}
+
+impl Screen {
+    fn new(window: &Window, camera: &Transform, controls: &Controls) -> Self {
+        let physical = window.physical_size().as_vec2();
+        let zoom = (physical / Vec2::new(640.0, 480.0)).min_element().floor().max(1.0);
+        let size = (physical / zoom).floor();
+        Self { physical, zoom, size, camera: camera.translation.truncate(), world_zoom: controls.zoom }
+    }
+
+    /// Top left at `at`, y down.
+    fn place(&self, at: Vec2, z: f32) -> Transform {
+        let from_center = at.floor() * self.zoom - self.physical / 2.0;
+        let world = self.camera + Vec2::new(from_center.x, -from_center.y) / self.world_zoom;
+        let scale = Vec2::splat(self.zoom / self.world_zoom).extend(1.0);
+        Transform { translation: world.extend(z), scale, ..default() }
+    }
+}
+
+/// 0x44b580. After the camera moved.
+pub fn line(
+    fonts: Res<Fonts>,
+    controls: Res<Controls>,
+    shown: Res<Shown>,
+    window: Single<&Window>,
+    camera: Single<&Transform, (With<Camera2d>, Without<Line>)>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<Dissolve>>,
+    line: Single<(&mut Line, &MeshMaterial2d<Dissolve>, &mut Transform, &mut Visibility)>,
+) {
+    let game = &shown.game;
+    let (mut line, material, mut transform, mut visibility) = line.into_inner();
+    // Once it is over, who won stays.
+    let last = game.message().filter(|_| game.ended()).map(|m| (m, ONE));
+    let Some((message, phase)) = last.or(game.text()).filter(|&(_, phase)| phase > 0) else {
+        visibility.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    let (team, text) = match message {
+        Message::Turn { team, .. } => (Some(team), format!("{}'s turn", NAMES[team])),
+        Message::Weapon { fuse, bounce } => (None, weapon(fuse, bounce)),
+        Message::SuddenDeath => (None, "Sudden death!".into()),
+        Message::Won(team) => (Some(team), format!("{} wins!", NAMES[team])),
+        Message::Draw => (None, "Draw".into()),
+    };
+    let phase = UVec4::splat(phase as u32);
+    let same = line.0.as_ref().is_some_and(|l| (l.0, &l.1) == (team, &text));
+    if (!same || materials.get(&material.0).is_some_and(|m| m.phase != phase))
+        && let Some(mut material) = materials.get_mut(&material.0)
+    {
+        material.phase = phase;
+        if !same {
+            let font = team.map_or(&fonts.0.text, |team| &fonts.0.teams[team]);
+            let image = play::label(font, text.as_bytes(), WHITE);
+            line.0 = Some((team, text, image.size_f32()));
+            // The old one goes with its last handle.
+            material.label = images.add(image);
+        }
+    }
+    let size = line.0.as_ref().map_or(Vec2::ONE, |l| l.2);
+    let screen = Screen::new(&window, &camera, &controls);
+    let corner = screen.place(Vec2::new((screen.size.x - size.x) / 2.0, 4.0), 4.0);
+    // (A mesh's origin is its center.)
+    let to_center = Vec2::new(size.x, -size.y) / 2.0 * corner.scale.x;
+    *transform = Transform {
+        translation: corner.translation + to_center.extend(0.0),
+        scale: corner.scale * size.extend(1.0),
+        ..corner
+    };
+    visibility.set_if_neq(Visibility::Inherited);
 }
 
 /// After the camera moved.
@@ -171,16 +281,9 @@ pub fn update(
     mut gauge: Single<(&MeshMaterial2d<Gauge>, &mut Transform, &mut Visibility), Without<Item>>,
 ) {
     let game = &shown.game;
-    let physical = window.physical_size().as_vec2();
-    // Physical pixels to one of the HUD's.
-    let zoom = (physical / Vec2::new(640.0, 480.0)).min_element().floor().max(1.0);
-    let size = (physical / zoom).floor();
-    // Top left at `at` of the window, HUD pixels, y down.
-    let place = |at: Vec2, z: f32| {
-        let from_center = at.floor() * zoom - physical / 2.0;
-        let world = camera.translation.truncate() + Vec2::new(from_center.x, -from_center.y) / controls.zoom;
-        Transform { translation: world.extend(z), scale: Vec2::splat(zoom / controls.zoom).extend(1.0), ..default() }
-    };
+    let screen = Screen::new(&window, &camera, &controls);
+    let size = screen.size;
+    let place = |at, z| screen.place(at, z);
 
     let color = |team: usize| play::COLORS[team];
     let team = game.active().map(|a| a.team);
@@ -197,22 +300,6 @@ pub fn update(
                 let s = (game.round() + 999) / 1000;
                 (Face::Digits, format!("{:02}:{:02}", s / 60, s % 60), WHITE)
             }),
-            Item::Text => {
-                // Once it is over, who won stays.
-                let last = game.message().filter(|_| game.ended()).map(|m| (m, ONE));
-                last.or(game.text()).filter(|&(_, phase)| phase > 0).map(|(message, phase)| {
-                    // (Pixel by pixel in the original.)
-                    sprite.color = Color::srgba(1.0, 1.0, 1.0, phase as f32 / ONE as f32);
-                    let (team, text) = match message {
-                        Message::Turn { team, .. } => (Some(team), format!("{}'s turn", NAMES[team])),
-                        Message::Weapon { fuse, bounce } => (None, weapon(fuse, bounce)),
-                        Message::SuddenDeath => (None, "Sudden death!".into()),
-                        Message::Won(team) => (Some(team), format!("{} wins!", NAMES[team])),
-                        Message::Draw => (None, "Draw".into()),
-                    };
-                    (Face::Text(team), text, WHITE)
-                })
-            }
             Item::Name(team) => Some((Face::Digits, game.teams[team].shown.to_string(), color(team))),
             Item::Bar(team) => {
                 let full = game.scheme.health * game.teams[team].worms.len() as i32;
@@ -234,8 +321,6 @@ pub fn update(
             let font = match face {
                 Face::Large(red) => &fonts.0.large[red as usize],
                 Face::Digits => &fonts.0.digits,
-                Face::Text(None) => &fonts.0.text,
-                Face::Text(Some(team)) => &fonts.0.teams[team],
             };
             let image = play::label(font, text.as_bytes(), border);
             let size = image.size_f32();
@@ -248,7 +333,6 @@ pub fn update(
         let at = match *item {
             Item::Clock => Vec2::new(EDGE, size.y - EDGE - round - own.y),
             Item::Round => Vec2::new(EDGE, size.y - EDGE - own.y),
-            Item::Text => Vec2::new((size.x - own.x) / 2.0, 4.0),
             Item::Name(team) | Item::Bar(team) => Vec2::new(size.x / 2.0 - own.x - 4.0, row(team)),
         };
         *transform = place(at, 4.0);

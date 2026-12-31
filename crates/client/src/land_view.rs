@@ -106,7 +106,7 @@ pub fn plugin(maps: Maps) -> impl Fn(&mut App) + Send + Sync + 'static {
                     choose,
                     show.run_if(resource_changed::<Maps>),
                     look,
-                    (play::happen, upload, play::sync, water::flow, hud::update).run_if(resource_exists::<Shown>).chain(),
+                    (play::happen, upload, play::sync, water::flow, hud::update, hud::line).run_if(resource_exists::<Shown>).chain(),
                     title,
                 )
                     .chain(),

@@ -977,8 +977,8 @@ mod tests {
         let Some((mut app, window)) = app() else { return };
         let app = &mut app;
         let line = |app: &mut App| {
-            let mut query = app.world_mut().query::<(&hud::Item, &Visibility)>();
-            query.iter(app.world()).any(|(i, v)| matches!(i, hud::Item::Text) && *v != Visibility::Hidden)
+            let mut query = app.world_mut().query::<(&hud::Line, &Visibility)>();
+            query.iter(app.world()).any(|(_, v)| *v != Visibility::Hidden)
         };
         for _ in 0..500 {
             if game(app).active().is_some() {
