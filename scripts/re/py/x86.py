@@ -18,6 +18,9 @@ if not land:
         f=l.rstrip('\n').split('\t')
         try: N[int(f[0],16)]=f[4] if len(f)>4 else ''
         except ValueError: pass
+    for l in open('/work/local/re/symbols.tsv'):
+        f=l.split('\t')
+        if f[0]!='addr' and f[1]: N[int(f[0],16)]=f[1]
 K=sorted(N)
 md=Cs(CS_ARCH_X86,CS_MODE_32);md.detail=True
 for s in a:

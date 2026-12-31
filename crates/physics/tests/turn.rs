@@ -600,3 +600,109 @@ fn an_unused_launcher_is_put_away() {
     until(&mut game, 60, |g| worm(g, id).anim.id == 0xc4);
     assert!(game.active().is_none());
 }
+
+/// Shots of the next ticks: when, and whether they hit something.
+fn shots(game: &mut Game, ticks: i32) -> Vec<(i32, bool)> {
+    let mut shots = Vec::new();
+    for n in 1..=ticks {
+        for event in game.tick(&[]) {
+            if let Event::Shot { impact, .. } = event {
+                shots.push((n, impact.is_some()));
+            }
+        }
+    }
+    shots
+}
+
+/// By hand from 0x4229d0, 0x41d140, 0x41d1a0; the tick of `Act::Fire` is the first update.
+#[test]
+fn guns_fire_in_their_rhythm() {
+    for (weapon, first, every, count) in
+        [(Weapon::Handgun, 2, 30, 6), (Weapon::Uzi, 2, 6, 10), (Weapon::Minigun, 2, 4, 20), (Weapon::Shotgun, 46, 0, 1)]
+    {
+        let mut game = game(&[&[200], &[1700]]);
+        let id = begin(&mut game);
+        for _ in 0..40 {
+            act(&mut game, Act::Up);
+        }
+        act(&mut game, Act::Choose(weapon));
+        act(&mut game, Act::Fire);
+        let want: Vec<_> = (0..count).map(|n| (first - 1 + n * every, false)).collect();
+        assert_eq!(shots(&mut game, 250), want, "{weapon:?}");
+        // The shotgun has another one.
+        assert_eq!(game.retreat() == 0 && worm(&game, id).state == State::Aiming, weapon == Weapon::Shotgun, "{weapon:?}");
+    }
+}
+
+#[test]
+fn a_shotgun_fires_twice_and_the_damage_is_shown_between() {
+    let mut game = game(&[&[200], &[260]]);
+    let id = begin(&mut game);
+    act(&mut game, Act::Choose(Weapon::Shotgun));
+    act(&mut game, Act::Fire);
+    until(&mut game, 60, |g| worm(g, 3 - id).health < HEALTH);
+    assert_eq!((worm(&game, 3 - id).health, worm(&game, 3 - id).state), (HEALTH - 25, State::Sliding));
+    until(&mut game, 60, |g| worm(g, id).state == State::Aiming);
+    // Not another weapon.
+    act(&mut game, Act::Choose(Weapon::Bazooka));
+    assert_eq!((worm(&game, id).weapon, game.retreat()), (Weapon::Shotgun, 0));
+    until(&mut game, 1000, |g| worm(g, 3 - id).shown == HEALTH - 25 && worm(g, 3 - id).number.is_none());
+    // Then it has control again, and may walk first.
+    let mut ticks = 0;
+    while worm(&game, id).state != State::Walking {
+        act(&mut game, Act::Left);
+        ticks += 1;
+        assert!(ticks < 300, "{:?}", worm(&game, id));
+    }
+    act(&mut game, Act::Fire);
+    assert_eq!(shots(&mut game, 50).len(), 1);
+    until(&mut game, 60, |g| g.retreat() > 0);
+    act(&mut game, Act::Fire);
+    assert_eq!(shots(&mut game, 60), []);
+    // The next turn has both again.
+    until(&mut game, 1000, |g| g.active().is_none());
+    until(&mut game, 4000, |g| g.active().is_some_and(|a| a.worm == id));
+    act(&mut game, Act::Fire);
+    until(&mut game, 100, |g| worm(g, id).state == State::Aiming);
+    assert_eq!(game.retreat(), 0);
+}
+
+/// The clock takes the shot that is left.
+#[test]
+fn half_a_shotgun_is_lost_with_the_turn() {
+    let mut game = game_at(Scheme { turn: 3, ..quick() }, 0, &[&[200], &[1700]]);
+    let id = begin(&mut game);
+    act(&mut game, Act::Up);
+    act(&mut game, Act::Choose(Weapon::Shotgun));
+    act(&mut game, Act::Fire);
+    until(&mut game, 400, |g| g.active().is_none());
+    assert_eq!(begin(&mut game), 3 - id);
+    until(&mut game, 60, |g| worm(g, id).anim.id == 0xc4);
+}
+
+/// Every one in a turn does less: 5, 5 / 2, 5 / 3 ...; the worm is hit once a tick at most.
+#[test]
+fn a_minigun_hurts_less_and_less() {
+    let mut game = game(&[&[200], &[260]]);
+    let id = begin(&mut game);
+    act(&mut game, Act::Choose(Weapon::Minigun));
+    act(&mut game, Act::Fire);
+    shots(&mut game, 100);
+    let lost = HEALTH - worm(&game, 3 - id).health;
+    assert!((5..=12).contains(&lost), "{lost}");
+}
+
+/// Its own: it slides back, and its turn is over.
+#[test]
+fn a_shot_at_ones_feet_hurts() {
+    let mut game = game(&[&[200], &[1700]]);
+    let id = begin(&mut game);
+    for _ in 0..64 {
+        act(&mut game, Act::Down);
+    }
+    act(&mut game, Act::Choose(Weapon::Shotgun));
+    act(&mut game, Act::Fire);
+    until(&mut game, 60, |g| g.active().is_none());
+    assert!(worm(&game, id).health < HEALTH);
+    assert_eq!(begin(&mut game), 3 - id);
+}

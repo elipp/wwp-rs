@@ -4,6 +4,7 @@
 pub mod anim;
 pub mod body;
 pub mod fixed;
+mod gun;
 pub mod missile;
 pub mod shape;
 pub mod turn;

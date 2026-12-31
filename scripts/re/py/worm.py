@@ -1,5 +1,5 @@
 # Prototype of the worm's jumps (0x41a3f0 case 0x14, 0x419d90 case 0x16) and walk (0x418c80, 0x40a9f0) against land, on phys.py.
-# `python3 -I worm.py` prints the references of milestone-3.md. No other objects, slopes' looks or fall damage.
+# `python3 -I worm.py` prints the references in crates/physics/tests/worm.rs. No other objects, slopes' looks or fall damage.
 import os,sys
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from phys import *

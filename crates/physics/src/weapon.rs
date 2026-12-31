@@ -13,6 +13,10 @@ pub enum Weapon {
     Grenade = 6,
     ClusterBomb = 7,
     BananaBomb = 8,
+    Shotgun = 11,
+    Handgun = 12,
+    Uzi = 13,
+    Minigun = 14,
 }
 
 /// What a missile's sprite shows. +0x64.
@@ -73,11 +77,47 @@ pub struct Clusters {
     pub shell: Shell,
 }
 
+/// Offsets of the row; 0x41f410. One bullet a shot.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Gun {
+    /// Shots of one pull. +0x38.
+    pub(crate) shots: i32,
+    /// ms from one to the next, on top of the animations'. +0x3c.
+    pub(crate) pause: i32,
+    /// Degrees, all of it. +0x40.
+    pub(crate) spread: i32,
+    /// Percent, of the push only. +0x54.
+    pub(crate) strength: i32,
+    /// Of the crater, and the damage. +0x58.
+    pub(crate) size: i32,
+    pub hit: Hit,
+}
+
+/// +0x64: what the hit does to a worm (0x41b310, case 0x4c) and how it looks (0x43fea0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    /// Slides, does not tumble.
+    Shotgun = 2,
+    /// Each in a turn does less than the one before.
+    Minigun = 3,
+    Handgun = 4,
+    /// Its first landing hurts.
+    Uzi = 5,
+}
+
+#[derive(Debug)]
+pub enum Load {
+    Missile(Shell),
+    Gun(Gun),
+}
+
 #[derive(Debug)]
 pub struct Row {
+    /// Pulls a turn. +0x10.
+    pub(crate) uses: i32,
     /// Its thrower says something before it bursts. +0x40.
     pub(crate) cries: bool,
-    pub shell: Shell,
+    pub load: Load,
     pub clusters: Option<Clusters>,
     /// Percent; fires with it at once. `None`: by holding fire. +0x3c.
     pub(crate) power: Option<i32>,
@@ -95,25 +135,54 @@ pub(crate) struct Hand {
     pub hold: u32,
     /// Backward: put away. 0x4206e0.
     pub raise: u32,
-    /// Right after the shot, and what puts that away. 0x41cfd0.
-    pub shot: Option<[u32; 2]>,
+    /// Before the shot. 0x420c60.
+    pub cock: Option<u32>,
+    /// Right after the shot. 0x41cfd0.
+    pub shot: Option<u32>,
+    /// Puts `shot` away; `None`: `hold` comes back first. 0x420f80.
+    pub lower: Option<u32>,
     /// Updates in `State::Thrown`. 0x41cfd0.
     pub wait: i32,
 }
 
+impl Row {
+    pub fn shell(&self) -> Option<&Shell> {
+        match &self.load {
+            Load::Missile(shell) => Some(shell),
+            Load::Gun(_) => None,
+        }
+    }
+
+    pub fn gun(&self) -> Option<&Gun> {
+        match &self.load {
+            Load::Gun(gun) => Some(gun),
+            Load::Missile(_) => None,
+        }
+    }
+
+    /// The player's fuse counts.
+    pub fn takes_fuse(&self) -> bool {
+        self.shell().is_some_and(|s| s.fuse == 0)
+    }
+
+    pub fn takes_bounce(&self) -> bool {
+        self.shell().is_some_and(|s| s.bounce == 0)
+    }
+}
+
 impl Hand {
     /// What puts it away from animation `id`, if that is one of its. 0x9255c8.
-    pub fn lower(&self, id: u32) -> Option<u32> {
+    pub fn lowered(&self, id: u32) -> Option<u32> {
         match self.shot {
             _ if id == self.hold => Some(self.raise | REVERSED),
-            Some([shot, lower]) if id == shot => Some(lower),
+            shot if shot == Some(id) => self.lower,
             _ => None,
         }
     }
 
-    /// `id` is one of those `lower` returns.
+    /// `id` is one of those `lowered` returns.
     pub fn lowers(&self, id: u32) -> bool {
-        id == self.raise | REVERSED || self.shot.is_some_and(|[_, lower]| id == lower)
+        id == self.raise | REVERSED || self.lower == Some(id)
     }
 }
 
@@ -122,10 +191,14 @@ const TOUCHED: u32 = 0x867e;
 /// Land, worms, 6, crates, 15. Neither mines nor missiles.
 const SOLID: u32 = 0x865e;
 
-const LAUNCHER: Hand = Hand { hold: 0x219, raise: 0x1c0, shot: None, wait: 0 };
+const LAUNCHER: Hand = Hand { hold: 0x219, raise: 0x1c0, cock: None, shot: None, lower: None, wait: 0 };
 
 const fn throwing(hold: u32, raise: u32) -> Hand {
-    Hand { hold, raise, shot: Some([0x25b, 0x1b7]), wait: 5 }
+    Hand { hold, raise, cock: None, shot: Some(0x25b), lower: Some(0x1b7), wait: 5 }
+}
+
+const fn gun(gun: Gun, uses: i32, hand: Hand) -> Row {
+    Row { uses, cries: false, load: Load::Gun(gun), clusters: None, power: None, ahead: 0, highest: ONE, hand }
 }
 
 /// Bursts by touch.
@@ -164,12 +237,21 @@ const BOMB: Shell = Shell {
     friction: 100,
 };
 
-const BAZOOKA: Row =
-    Row { cries: false, shell: ROCKET, clusters: None, power: None, ahead: 14, highest: ONE, hand: LAUNCHER };
+const BAZOOKA: Row = Row {
+    uses: 1,
+    cries: false,
+    load: Load::Missile(ROCKET),
+    clusters: None,
+    power: None,
+    ahead: 14,
+    highest: ONE,
+    hand: LAUNCHER,
+};
 
 const MORTAR: Row = Row {
+    uses: 1,
     cries: false,
-    shell: Shell { strength: 0, size: 15, sprite: 0x40, wind: 0, ..ROCKET },
+    load: Load::Missile(Shell { strength: 0, size: 15, sprite: 0x40, wind: 0, ..ROCKET }),
     clusters: Some(Clusters {
         count: 5,
         speed: 20,
@@ -185,12 +267,21 @@ const MORTAR: Row = Row {
     hand: LAUNCHER,
 };
 
-const GRENADE: Row =
-    Row { cries: true, shell: BOMB, clusters: None, power: None, ahead: 0, highest: ONE, hand: throwing(0x24c, 0x145) };
+const GRENADE: Row = Row {
+    uses: 1,
+    cries: true,
+    load: Load::Missile(BOMB),
+    clusters: None,
+    power: None,
+    ahead: 0,
+    highest: ONE,
+    hand: throwing(0x24c, 0x145),
+};
 
 const CLUSTER_BOMB: Row = Row {
+    uses: 1,
     cries: true,
-    shell: Shell { lower: 0, strength: 0, size: 20, sprite: 0x41, ..BOMB },
+    load: Load::Missile(Shell { lower: 0, strength: 0, size: 20, sprite: 0x41, ..BOMB }),
     clusters: Some(Clusters {
         count: 5,
         speed: 30,
@@ -218,8 +309,9 @@ const CLUSTER_BOMB: Row = Row {
 const BANANA: Shell = Shell { lower: 50, size: 75, sprite: 0x3f, bounce: 60, ..BOMB };
 
 const BANANA_BOMB: Row = Row {
+    uses: 1,
     cries: true,
-    shell: BANANA,
+    load: Load::Missile(BANANA),
     clusters: Some(Clusters {
         count: 5,
         speed: 45,
@@ -234,9 +326,42 @@ const BANANA_BOMB: Row = Row {
     hand: throwing(0x252, 0x14b),
 };
 
+const SHOTGUN: Row = gun(
+    Gun { shots: 1, pause: 500, spread: 0, strength: 100, size: 25, hit: Hit::Shotgun },
+    2,
+    Hand { hold: 0x22b, raise: 0x1f7, cock: Some(0x22e), shot: Some(0x231), lower: None, wait: 10 },
+);
+
+const HANDGUN: Row = gun(
+    Gun { shots: 6, pause: 500, spread: 10, strength: 50, size: 5, hit: Hit::Handgun },
+    1,
+    Hand { hold: 0x23a, raise: 0x200, cock: None, shot: Some(0x23d), lower: None, wait: 2 },
+);
+
+const UZI: Row = gun(
+    Gun { shots: 10, pause: 0, spread: 15, strength: 100, size: 5, hit: Hit::Uzi },
+    1,
+    Hand { hold: 0x240, raise: 0x1f4, cock: None, shot: Some(0x243), lower: None, wait: 2 },
+);
+
+const MINIGUN: Row = gun(
+    Gun { shots: 20, pause: 0, spread: 25, strength: 100, size: 5, hit: Hit::Minigun },
+    1,
+    Hand { hold: 0x246, raise: 0x203, cock: None, shot: Some(0x249), lower: None, wait: 0 },
+);
+
 impl Weapon {
-    pub const ALL: [Weapon; 5] =
-        [Weapon::Bazooka, Weapon::Mortar, Weapon::Grenade, Weapon::ClusterBomb, Weapon::BananaBomb];
+    pub const ALL: [Weapon; 9] = [
+        Weapon::Bazooka,
+        Weapon::Mortar,
+        Weapon::Grenade,
+        Weapon::ClusterBomb,
+        Weapon::BananaBomb,
+        Weapon::Shotgun,
+        Weapon::Handgun,
+        Weapon::Uzi,
+        Weapon::Minigun,
+    ];
 
     pub fn row(self) -> &'static Row {
         match self {
@@ -245,6 +370,10 @@ impl Weapon {
             Weapon::Grenade => &GRENADE,
             Weapon::ClusterBomb => &CLUSTER_BOMB,
             Weapon::BananaBomb => &BANANA_BOMB,
+            Weapon::Shotgun => &SHOTGUN,
+            Weapon::Handgun => &HANDGUN,
+            Weapon::Uzi => &UZI,
+            Weapon::Minigun => &MINIGUN,
         }
     }
 }

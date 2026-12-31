@@ -32,7 +32,8 @@ pub struct Missile {
 impl Missile {
     pub fn shell(&self) -> &'static Shell {
         let row = self.weapon.row();
-        row.clusters.as_ref().filter(|_| self.cluster).map_or(&row.shell, |c| &c.shell)
+        let clusters = row.clusters.as_ref().filter(|_| self.cluster);
+        clusters.map(|c| &c.shell).or(row.shell()).expect("guns have no missiles")
     }
 }
 
@@ -81,7 +82,11 @@ fn flying(missile: Missile, at: [i32; 2], speed: [i32; 2]) -> Body {
 }
 
 impl World {
+    /// Nothing if it is a gun.
     pub(crate) fn throw(&mut self, throw: &Throw) {
+        if throw.weapon.row().shell().is_none() {
+            return;
+        }
         let direction = [sin(throw.angle), -cos(throw.angle)];
         let Throw { weapon, at, power, fuse, bounce, .. } = *throw;
         self.launch(thrown(weapon, at, direction, power, fuse, bounce, None));

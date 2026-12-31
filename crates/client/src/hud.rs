@@ -190,16 +190,20 @@ pub fn name(weapon: Weapon) -> &'static str {
         Weapon::Grenade => "Grenade",
         Weapon::ClusterBomb => "Cluster Bomb",
         Weapon::BananaBomb => "Banana Bomb",
+        Weapon::Shotgun => "Shotgun",
+        Weapon::Handgun => "Handgun",
+        Weapon::Uzi => "Uzi",
+        Weapon::Minigun => "Minigun",
     }
 }
 
 /// `fuse`, `bounce`: the worm's; only shown if the weapon takes them. 0x415a60.
 fn weapon(weapon: Weapon, fuse: i32, bounce: i32) -> String {
     let mut text = name(weapon).to_string();
-    if weapon.row().shell.fuse == 0 {
+    if weapon.row().takes_fuse() {
         text += &format!(", {} Sec", fuse / 1000);
     }
-    if weapon.row().shell.bounce == 0 {
+    if weapon.row().takes_bounce() {
         text += if bounce > 30 { ", MAX Bounce" } else { ", MIN Bounce" };
     }
     text

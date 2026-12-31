@@ -1,5 +1,5 @@
 # Prototype of the object step (0x4083a0, 0x407080, 0x4075e0, 0x40a5c0) for one object against land. `python3 -I phys.py` prints
-# reference throws of the grenade for milestone-2.md. Land = solid(px, py); no water, wind factor or other objects.
+# reference throws of the grenade (in crates/physics/tests/world.rs). Land = solid(px, py); no water, wind factor or other objects.
 import math
 def trunc(n,d): return n//d if (n<0)==(d<0) or n==0 else -(-n//d)
 def mul(a,b): return trunc(a*b,65536)

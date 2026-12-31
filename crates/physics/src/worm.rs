@@ -1,10 +1,10 @@
 //! `Task_Worm` (0x4191a0, update 0x41a3f0). Offsets are the original's. No ropes or tools.
-//! Not all logic randoms are taken: idle fidgets (0x417500) are missing.
+//! Not all logic randoms are taken: idle fidgets (0x417500) and blood (0x415d30) are missing.
 
 use crate::anim::Queue;
 use crate::body::{Body, Kind, Side, WATER, layer};
 use crate::fixed::{ONE, cos, div, mul, sin};
-use crate::missile::thrown;
+use crate::missile::{TICK_MS, thrown};
 use crate::shape;
 use crate::weapon::Weapon;
 use crate::world::{Climb, Other, World};
@@ -29,6 +29,9 @@ const JUMP: i32 = 0x48000;
 const AIM_STEP: i32 = 0x200;
 /// Of the power, a tick.
 const CHARGE: i32 = 0x369;
+/// Updates: the shotgun's cocking, and from then to the shot. 0x420c60, 0x4229d0.
+const COCK: i32 = 20;
+const COCKED: i32 = 25;
 /// Ticks it stands still before it raises the weapon.
 const IDLE: i32 = 24;
 /// Of a floating damage number, a tick.
@@ -193,7 +196,7 @@ pub struct Worm {
     /// Of the hits since it last stood. +0x254, +0x258.
     worst: [i32; 2],
     /// 0 since it last stood, unless it fell by itself: what an explosion throws is not hurt by its first landing. +0x168.
-    fall_damage: i32,
+    pub(crate) fall_damage: i32,
     /// +0x250.
     stuck: bool,
     /// Tick. +0x1b4.
@@ -202,6 +205,18 @@ pub struct Worm {
     idle: i32,
     /// Of `Firing`, `Thrown`. +0x2b8.
     countdown: i32,
+    /// Times it fired this turn. +0x298.
+    used: i32,
+    /// Shot of a gun's pull, from 1. +0x2a4.
+    pub(crate) round: i32,
+    /// ms until the next one. +0x2ac.
+    pause: i32,
+    /// A bullet hit it since its last update: others do nothing. +0x16c.
+    pub(crate) struck: bool,
+    /// The minigun's, this turn. +0x2c4.
+    pub(crate) hits: i32,
+    /// Tick of its last cry at a bullet. +0x2c0.
+    pub(crate) cried: i32,
     /// Ticks until its next cry. +0x1ac.
     quiet: i32,
     /// +0x1a4, and whether it is to be measured: +0x1a8.
@@ -215,6 +230,11 @@ impl Worm {
         self.armed && !matches!(self.state, State::Thrown | State::Done)
     }
 
+    /// Another weapon: not once it fired. 0x41e100.
+    pub(crate) fn chooses(&self) -> bool {
+        self.sets() && self.used == 0
+    }
+
     /// Unit vector, y down. 0x41e6b0.
     pub fn direction(&self, aim: i32) -> [i32; 2] {
         let angle = if self.facing < 0 { 2 * ONE - aim } else { aim } / 2;
@@ -222,7 +242,7 @@ impl Worm {
     }
 
     /// Not below 0.
-    fn hurt(&mut self, damage: i32) {
+    pub(crate) fn hurt(&mut self, damage: i32) {
         let health = (self.health - damage).max(0);
         self.damage += self.health - health;
         self.health = health;
@@ -290,7 +310,7 @@ impl Worm {
         if now == id || phase < ONE && hands.clone().any(|h| h.lowers(now)) {
             return;
         }
-        let after = hands.find_map(|h| h.lower(now)).unwrap_or(id);
+        let after = hands.find_map(|h| h.lowered(now)).unwrap_or(id);
         if after == id || phase == 0x8000 {
             self.anim.clear();
             self.anim.push(after);
@@ -358,6 +378,12 @@ impl World {
             turned: self.ticks(),
             idle: 0,
             countdown: 0,
+            used: 0,
+            round: 1,
+            pause: 0,
+            struck: false,
+            hits: 0,
+            cried: 0,
             quiet: 0,
             slope: 0,
             measure: true,
@@ -386,7 +412,7 @@ impl World {
     }
 
     /// Panics if body `i` is none.
-    fn worm(&mut self, i: usize) -> &mut Worm {
+    pub(crate) fn worm(&mut self, i: usize) -> &mut Worm {
         match &mut self.bodies[i].kind {
             Kind::Worm(worm) => worm,
             _ => panic!("body {i} is no worm"),
@@ -401,7 +427,6 @@ impl World {
             self.bodies[i].slides = to != State::Jumping;
         }
         self.set_layer(i, to.layer());
-        self.shot |= to == State::Done;
         if to == State::GettingUp && self.worm(i).stuck {
             // Its voice.
             self.random();
@@ -430,23 +455,36 @@ impl World {
             }
             State::Walking => worm.anim.push(anim::WALK),
             State::Aiming => worm.raise(from),
-            State::Charging | State::Done => {}
+            State::Charging => {}
+            // 0x420f80.
+            State::Done => {
+                let hand = &worm.weapon.row().hand;
+                if hand.lower.is_none() && worm.anim.id != hand.hold {
+                    worm.anim.push_at(hand.hold, phase);
+                }
+            }
             // 0x420c60.
             State::Firing => {
                 worm.countdown = 1;
-                let hold = worm.weapon.row().hand.hold;
+                let row = worm.weapon.row();
+                worm.pause = row.gun().map_or(0, |g| g.pause);
+                let hold = row.hand.hold;
                 if worm.anim.id == hold {
                     worm.anim.set_phase(worm.aim);
                 } else {
                     worm.anim.clear();
                     worm.anim.push_at(hold, worm.aim);
                 }
+                if let Some(cock) = row.hand.cock {
+                    worm.anim.push_at(cock, worm.aim);
+                    worm.countdown = COCK;
+                }
             }
             // 0x41cfd0.
             State::Thrown => {
                 let hand = &worm.weapon.row().hand;
                 worm.countdown = hand.wait;
-                if let Some([shot, _]) = hand.shot {
+                if let Some(shot) = hand.shot {
                     worm.anim.push_at(shot, phase);
                 }
             }
@@ -483,6 +521,11 @@ impl World {
         if to != State::GettingUp {
             worm.stuck = false;
         }
+        // Spent, also if it was kept from it.
+        if from.acting() && !to.acting() && worm.used == worm.weapon.row().uses {
+            worm.used = 0;
+            self.shot = true;
+        }
         if to == State::Tumbling {
             self.bodies[i].angle = 0;
         }
@@ -499,6 +542,8 @@ impl World {
             worm.control = true;
             worm.armed = true;
             worm.idle = 0;
+            worm.used = 0;
+            worm.hits = 0;
             // 0x38, 0x2c.
             if !worm.selected && (worm.state.acting() || worm.state == State::Aiming) {
                 self.set_state(i, State::Standing);
@@ -553,6 +598,14 @@ impl World {
                     if state != State::Aiming {
                         self.set_state(i, State::Aiming);
                     }
+                    let worm = self.worm(i);
+                    worm.used += 1;
+                    worm.round = 1;
+                    worm.power = 0;
+                    if worm.weapon.row().gun().is_some() {
+                        self.set_state(i, State::Firing);
+                        return;
+                    }
                     // Its voice.
                     self.random();
                     let fixed = self.worm(i).weapon.row().power.filter(|_| !self.charge_all);
@@ -567,7 +620,7 @@ impl World {
             }
             // 0x41e100.
             Act::Choose(weapon) => {
-                if worm.sets() && worm.control {
+                if worm.chooses() && worm.control {
                     worm.weapon = weapon;
                     if worm.selected && matches!(state, State::Standing | State::Aiming) {
                         if state == State::Aiming {
@@ -594,6 +647,7 @@ impl World {
         let (depth, fall_damage) = (self.depth(), self.fall_damage);
         let body = &self.bodies[i];
         let (y, vy, in_water, moving) = (body.at[1], body.speed[1], body.in_water, body.moving());
+        self.worm(i).struck = false;
         if self.worm(i).float() {
             self.stir();
         }
@@ -760,7 +814,18 @@ impl World {
                     self.set_state(i, State::Firing);
                 }
             }
+            // 0x4229d0.
             State::Firing => {
+                let hand = &worm.weapon.row().hand;
+                if hand.cock.is_some_and(|cock| worm.anim.id == cock) {
+                    worm.countdown -= 1;
+                    if worm.countdown >= 0 {
+                        return;
+                    }
+                    let phase = worm.anim.phase;
+                    worm.anim.push_at(hand.hold, phase);
+                    worm.countdown = COCKED;
+                }
                 worm.countdown -= 1;
                 if worm.countdown < 0 {
                     self.fire(i);
@@ -776,7 +841,21 @@ impl World {
                     self.set_state(i, State::Done);
                 }
             }
-            State::Done => self.set_state(i, State::Standing),
+            // 0x41d1a0.
+            State::Done => {
+                let row = worm.weapon.row();
+                if row.gun().is_some_and(|g| worm.round < g.shots) {
+                    worm.pause -= TICK_MS;
+                    if worm.pause < 1 {
+                        worm.round += 1;
+                        self.set_state(i, State::Firing);
+                    }
+                } else if worm.armed && worm.used < row.uses {
+                    self.set_state(i, State::Aiming);
+                } else {
+                    self.set_state(i, State::Standing);
+                }
+            }
             State::GettingUp | State::Landing => {
                 if phase >= ONE {
                     self.set_state(i, State::Standing);
@@ -812,8 +891,12 @@ impl World {
 
     /// 0x4229d0.
     fn fire(&mut self, i: usize) {
-        // For weapons that scatter.
-        self.random();
+        // For the guns' spread.
+        let dice = self.random();
+        if let Some(gun) = self.worm(i).weapon.row().gun() {
+            self.shoot(i, gun, dice);
+            return;
+        }
         let at = self.bodies[i].at;
         let worm = self.worm(i);
         let (weapon, direction) = (worm.weapon, worm.direction(worm.aim));

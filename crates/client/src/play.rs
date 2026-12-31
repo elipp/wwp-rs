@@ -22,7 +22,7 @@ use physics::missile::Throw;
 use physics::shape::{self, Shape};
 use physics::turn::{Game, Scheme};
 use physics::weapon::{Faces, Weapon};
-use physics::world::{Event, Input, World as Physics};
+use physics::world::{Event, GRAVITY, Impact, Input, World as Physics};
 use physics::worm::{Act, HEALTH, State, Worm};
 
 use crate::land_view::{Controls, Shown};
@@ -34,6 +34,10 @@ const POW: usize = 0x25e;
 const BLAST: usize = 0x262;
 const FLASH: usize = 0x266;
 const SMOKE: usize = 0x26b;
+/// Where bullets hit: the shotgun's, the others'.
+const HITS: [usize; 2] = [0x7d, 0x7b];
+/// Of the shotgun, the others.
+const CASINGS: [usize; 2] = [0x7e, 0x7c];
 /// First of the graves' looks.
 const GRAVE: usize = 0xc;
 /// First of the teams' colors.
@@ -74,9 +78,10 @@ pub const COLORS: [[u8; 4]; TEAMS] = [[255, 64, 64, 255], [96, 128, 255, 255]];
 /// As in `Play::held`.
 const ARROWS: [KeyCode; 4] = [KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::ArrowUp, KeyCode::ArrowDown];
 /// Pressed again: the next one.
-const WEAPONS: [(KeyCode, &[Weapon]); 2] = [
+const WEAPONS: [(KeyCode, &[Weapon]); 3] = [
     (KeyCode::F1, &[Weapon::Bazooka, Weapon::Mortar]),
     (KeyCode::F2, &[Weapon::Grenade, Weapon::ClusterBomb, Weapon::BananaBomb]),
+    (KeyCode::F3, &[Weapon::Shotgun, Weapon::Handgun, Weapon::Uzi, Weapon::Minigun]),
 ];
 const FUSES: [KeyCode; 5] = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5];
 const WHITE: [u8; 4] = [255; 4];
@@ -86,9 +91,9 @@ const WORMS: i32 = 8;
 /// Dots at full power.
 const DOTS: i32 = 16;
 /// Ids of three sprites: level, uphill, downhill. 0x416090.
-const LEANING: [u32; 20] = [
-    0x94, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x148, 0x14b, 0x1b7, 0x1c0, 0x20d, 0x219, 0x24c,
-    0x24f, 0x252, 0x25b,
+const LEANING: [u32; 33] = [
+    0x94, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x148, 0x14b, 0x1b7, 0x1c0, 0x1f4, 0x1f7, 0x200,
+    0x203, 0x20d, 0x219, 0x22b, 0x22e, 0x231, 0x23a, 0x23d, 0x240, 0x243, 0x246, 0x249, 0x24c, 0x24f, 0x252, 0x25b,
 ];
 const WALK: u32 = 0x94;
 const FLY: u32 = 0xa0;
@@ -178,6 +183,9 @@ pub struct Art {
     blast: Vec<Reel>,
     flash: Vec<Reel>,
     smoke: Vec<Reel>,
+    /// As `HITS`, `CASINGS`.
+    hits: [Reel; 2],
+    casings: [Reel; 2],
     /// By seconds less 1: calm, and the two that blink in the last 3 s.
     labels: [Vec<Handle<Image>>; 3],
     /// By the engine's id.
@@ -348,6 +356,7 @@ struct Effect {
     phase: i32,
     step: i32,
     kind: Kinds,
+    flip: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -357,16 +366,23 @@ enum Kinds {
     Smoke,
     /// Of a missile.
     Trail,
+    /// Falls through everything, over and over.
+    Casing,
 }
 
 impl Kinds {
     fn z(self) -> f32 {
         match self {
-            Kinds::Flash => 2.5,
+            Kinds::Flash | Kinds::Casing => 2.5,
             Kinds::Smoke => 2.0,
             // Behind the bodies.
             Kinds::Trail => 0.9,
         }
+    }
+
+    /// Phase at which it is over.
+    fn end(self) -> i32 {
+        if self == Kinds::Casing { 10 * ONE } else { ONE }
     }
 }
 
@@ -439,6 +455,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     };
     let (pow, blast, flash, smoke) = (reels(POW, 4), reels(BLAST, 4), reels(FLASH, 4), reels(SMOKE, 3));
     let pointers = reels(POINTER, TEAMS);
+    let [hits, casings] = [HITS, CASINGS].map(|of| of.map(|i| Reel::new(&files.main, i, images)));
     // 0x458dc0.
     let missiles = [
         (0x3c, SUNK_BAZOOKA),
@@ -487,6 +504,8 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         blast,
         flash,
         smoke,
+        hits,
+        casings,
         labels,
         worm,
         sight,
@@ -561,7 +580,7 @@ fn aim(
         if keys.just_pressed(KeyCode::KeyE) {
             play.inputs.push(Input::Explode { at: to_game(at), size: controls.size });
         }
-        if buttons.just_pressed(MouseButton::Left) {
+        if buttons.just_pressed(MouseButton::Left) && arm.weapon.row().shell().is_some() {
             play.charge = Some(Charge { from: at, to: at, power: 0, released: false });
         }
     }
@@ -694,6 +713,7 @@ fn trail(mut commands: Commands, art: Res<Art>, shown: Res<Shown>, play: Res<Pla
                 phase: -PUFF,
                 step: PUFF,
                 kind: Kinds::Trail,
+                flip: false,
             };
             commands.spawn((Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden, effect));
         }
@@ -712,26 +732,52 @@ pub fn happen(
         return;
     }
     for event in std::mem::take(&mut play.events) {
-        let (at, size, crater) = match event {
-            Event::Explosion { at, size, crater } => (at, size, crater),
+        let pixels = |at: [i32; 2]| Vec2::new(at[0] as f32, at[1] as f32) / 65536.0;
+        let effects = match event {
+            Event::Explosion { at, size, crater } => {
+                shown.dirty.extend(crater);
+                blast(&art, &mut dice, pixels(at), size)
+            }
+            Event::Shot { weapon, from, facing, impact } => {
+                let mut effects = vec![casing(&art, &mut dice, weapon, pixels(from), facing)];
+                if let Some(Impact { at, size, crater }) = impact {
+                    shown.dirty.extend(crater);
+                    effects.extend(hit(&art, &mut dice, weapon, pixels(at), size));
+                }
+                effects
+            }
             Event::Flood(rows) => {
                 shown.dirty.push(rows);
                 continue;
             }
         };
-        shown.dirty.extend(crater);
-        let at = Vec2::new(at[0] as f32, at[1] as f32) / 65536.0;
-        for effect in blast(&art, &mut dice, at, size) {
+        for effect in effects {
             commands.spawn((Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden, effect));
         }
     }
 }
 
-/// 0x43fea0, kind 1.
-fn blast(art: &Art, dice: &mut Dice, at: Vec2, size: i32) -> Vec<Effect> {
-    let still = |reel: &Reel, step| {
-        Effect { reel: reel.clone(), at, speed: Vec2::ZERO, phase: 0, step, kind: Kinds::Flash }
-    };
+fn still(reel: &Reel, at: Vec2, step: i32) -> Effect {
+    Effect { reel: reel.clone(), at, speed: Vec2::ZERO, phase: 0, step, kind: Kinds::Flash, flip: false }
+}
+
+/// 0x421f20.
+fn casing(art: &Art, dice: &mut Dice, weapon: Weapon, at: Vec2, facing: i32) -> Effect {
+    let reel = &art.casings[(weapon != Weapon::Shotgun) as usize];
+    let speed = Vec2::new((dice.jitter() - 1.0) * facing as f32, dice.jitter() - 1.0);
+    Effect { speed, kind: Kinds::Casing, flip: facing > 0, ..still(reel, at, 0x1999) }
+}
+
+/// 0x43fea0, kinds 2 to 5.
+fn hit(art: &Art, dice: &mut Dice, weapon: Weapon, at: Vec2, size: i32) -> Vec<Effect> {
+    let (n, step) = if weapon == Weapon::Shotgun { (0, 0x51e) } else { (1, 0x1999) };
+    let mut effects = puffs(art, dice, at, size);
+    effects.push(still(&art.hits[n], at, step));
+    effects
+}
+
+/// Two rings.
+fn puffs(art: &Art, dice: &mut Dice, at: Vec2, size: i32) -> Vec<Effect> {
     let mut effects = Vec::new();
     let puff = match size {
         ..30 => 0,
@@ -748,21 +794,27 @@ fn blast(art: &Art, dice: &mut Dice, at: Vec2, size: i32) -> Vec<Effect> {
                 speed: way * speed as f32,
                 step: step + dice.roll() / 100,
                 kind: Kinds::Smoke,
-                ..still(&art.smoke[puff], 0)
+                ..still(&art.smoke[puff], at, 0)
             });
         }
     }
+    effects
+}
+
+/// 0x43fea0, kind 1.
+fn blast(art: &Art, dice: &mut Dice, at: Vec2, size: i32) -> Vec<Effect> {
+    let mut effects = puffs(art, dice, at, size);
     let s = match size {
         ..40 => 0,
         40..60 => 1,
         60..80 => 2,
         _ => 3,
     };
-    effects.push(still(&art.blast[s], 0x1999));
-    effects.push(still(&art.flash[s], 0xccc));
+    effects.push(still(&art.blast[s], at, 0x1999));
+    effects.push(still(&art.flash[s], at, 0xccc));
     if size >= 40 {
         // (The engine draws from a bag; the odds are the same.)
-        effects.push(still(&art.pow[dice.roll() as usize % art.pow.len()], 0xa3d));
+        effects.push(still(&art.pow[dice.roll() as usize % art.pow.len()], at, 0xa3d));
     }
     effects
 }
@@ -774,7 +826,7 @@ fn effects(
     mut query: Query<(Entity, &mut Effect, &mut Sprite, &mut Transform, &mut Visibility)>,
 ) {
     for (entity, mut effect, mut sprite, mut transform, mut visibility) in &mut query {
-        if effect.phase >= ONE {
+        if effect.phase >= effect.kind.end() {
             commands.entity(entity).despawn();
             continue;
         }
@@ -785,8 +837,10 @@ fn effects(
         }
         let frame = effect.reel.at(effect.phase);
         visibility.set_if_neq(if frame.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-        if let Some(Frame { image, offset, .. }) = frame {
+        if let Some(Frame { image, offset, mirrored }) = frame {
             sprite.image = image.clone();
+            sprite.flip_x = effect.flip;
+            let offset = if effect.flip { mirrored } else { offset };
             let at = effect.at.floor();
             transform.translation = Vec3::new(at.x + offset.x, offset.y - at.y, effect.kind.z());
         }
@@ -797,6 +851,9 @@ fn effects(
             // 0x44d6a0: rises.
             let push = Vec2::new(dice.jitter(), dice.jitter() - 0.15);
             effect.speed = (speed + push) * 0.95;
+        }
+        if effect.kind == Kinds::Casing {
+            effect.speed.y += GRAVITY as f32 / 65536.0;
         }
     }
 }
@@ -1303,6 +1360,44 @@ mod tests {
             most = most.max(missiles(app));
         }
         assert_eq!((most, missiles(app)), (5, 0));
+    }
+
+    /// F3's row; an uzi's casings fall and go, a drag throws nothing.
+    #[test]
+    fn needs_game_guns_are_shown() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        while game(app).active().is_none() {
+            app.update();
+        }
+        let row = WEAPONS[2].1;
+        for &weapon in row.iter().chain(&row[..3]) {
+            key(app, window, KeyCode::F3);
+            updates(app, 2);
+            assert_eq!((selected(app).worm().unwrap().weapon, app.world().resource::<Arm>().weapon), (weapon, weapon));
+        }
+        click(app, window, ButtonState::Pressed);
+        updates(app, 2);
+        assert!(app.world().resource::<Play>().charge.is_none());
+        click(app, window, ButtonState::Released);
+        let casings = |app: &mut App| {
+            let mut query = app.world_mut().query::<&Effect>();
+            query.iter(app.world()).filter(|e| e.kind == Kinds::Casing).count()
+        };
+        // Level it would hit the slope before it.
+        press(app, window, KeyCode::ArrowUp, ButtonState::Pressed);
+        updates(app, 40);
+        press(app, window, KeyCode::ArrowUp, ButtonState::Released);
+        key(app, window, KeyCode::Space);
+        let mut most = 0;
+        for _ in 0..75 {
+            app.update();
+            assert_synced(app);
+            most = most.max(casings(app));
+        }
+        assert_eq!(most, 10);
+        updates(app, 110);
+        assert_eq!((casings(app), missiles(app)), (0, 0));
     }
 
     /// Straight up from the sky: an arrow at the view's top while it is above, then none.

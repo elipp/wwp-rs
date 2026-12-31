@@ -6,6 +6,7 @@ use crate::body::{Body, Grave, Kind, POINT, Side, WATER, layer, travel};
 use crate::fixed::{ONE, div, mul, normalize, random};
 use crate::missile::Throw;
 use crate::shape::{MISSILE, Shape};
+use crate::weapon::Weapon;
 use crate::worm::{Act, FALL_DAMAGE, State};
 
 pub const GRAVITY: i32 = 0x3d70;
@@ -38,8 +39,18 @@ pub enum Event {
         /// Where the land may have changed.
         crater: Option<Rect>,
     },
+    /// A gun's bullet: where its worm is.
+    Shot { weapon: Weapon, from: [i32; 2], facing: i32, impact: Option<Impact> },
     /// The water took it.
     Flood(Rect),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Impact {
+    pub at: [i32; 2],
+    pub size: i32,
+    /// As in `Event::Explosion`.
+    pub crater: Option<Rect>,
 }
 
 #[derive(Clone, Copy)]
@@ -103,7 +114,7 @@ pub struct World {
     last_id: u32,
     pub(crate) marked: Option<Marked>,
     land_overlapped: bool,
-    events: Vec<Event>,
+    pub(crate) events: Vec<Event>,
 }
 
 impl World {
@@ -292,6 +303,11 @@ impl World {
             self.marked = None;
         }
         self.slots.retain(Option::is_some);
+    }
+
+    /// Bodies in the order of their slots.
+    pub(crate) fn in_order(&self) -> Vec<usize> {
+        self.slots.iter().flatten().copied().collect()
     }
 
     /// 0x40bdd0.

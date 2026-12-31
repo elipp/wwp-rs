@@ -356,14 +356,16 @@ impl Game {
                         continue;
                     }
                     if let Some((_, worm)) = self.body(id).filter(|(_, w)| w.sets()) {
-                        if let Act::Choose(weapon) = act {
+                        if let Act::Choose(weapon) = act
+                            && worm.chooses()
+                        {
                             chosen = Some((id, weapon));
                         }
                         let row = chosen.filter(|c| c.0 == id).map_or(worm.weapon, |c| c.1).row();
                         let shows = match act {
-                            Act::Choose(_) => true,
-                            Act::Fuse(_) => row.shell.fuse == 0,
-                            Act::Bounce(_) => row.shell.bounce == 0,
+                            Act::Choose(_) => worm.chooses(),
+                            Act::Fuse(_) => row.takes_fuse(),
+                            Act::Bounce(_) => row.takes_bounce(),
                             _ => false,
                         };
                         if shows {

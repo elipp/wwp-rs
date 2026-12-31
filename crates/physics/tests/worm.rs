@@ -468,6 +468,10 @@ fn choosing_raises_the_weapon_of_one_that_stands() {
         (Weapon::ClusterBomb, 0x148, 0x24f),
         (Weapon::BananaBomb, 0x14b, 0x252),
         (Weapon::Mortar, 0x1c0, 0x219),
+        (Weapon::Shotgun, 0x1f7, 0x22b),
+        (Weapon::Handgun, 0x200, 0x23a),
+        (Weapon::Uzi, 0x1f4, 0x240),
+        (Weapon::Minigun, 0x203, 0x246),
     ] {
         // Standing, then with the other in its hand.
         world.tick(&[act(id, Act::Choose(weapon))]);

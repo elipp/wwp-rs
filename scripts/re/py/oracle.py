@@ -1,5 +1,6 @@
 # Runs w2.exe's own missile code in an emulator and writes reference cases for crates/physics/tests/reference.rs:
 #   env -u UV_PROJECT -u UV_PROJECT_ENVIRONMENT uv run -q --no-project --with unicorn scripts/re/py/oracle.py FLIGHTS SEED > FILE
+#   ... oracle.py bullets COUNT SEED > FILE  (for crates/physics/src/gun.rs)
 # Real: weapons' table 0x461410, aim 0x41e6b0, launch 0x421f20, constructor 0x4133f0, step 0x408750 with masks, the missiles' parent
 # (Task_Filter, 0x447ae0) with update 0x413d10, clusters 0x4139d0, destructor 0x414620, craters 0x492ff0.
 # Faked: malloc, messages (0x438150; explosions are noted and dig), effects, sounds of the worm, the fuse's label, the game's struct.
@@ -11,6 +12,7 @@ EXE = '/work/assets/game/app/w2.exe'
 HEAP, HEAP_SIZE, STACK, END = 0x10000000, 0x1000000, 0x20000000, 0x30000000
 W, H = 640, 400
 WEAPONS = {'bazooka': 1, 'mortar': 3, 'grenade': 6, 'cluster': 7, 'banana': 8}
+GUNS = {'shotgun': 11, 'handgun': 12, 'uzi': 13, 'minigun': 14}
 GRAVITY = 0x3d70
 s32 = lambda v: (v & 0xffffffff) - ((v & 0x80000000) << 1)
 
@@ -113,6 +115,10 @@ def table():
     mu.mem_write(scheme + 0x30, bytes([10, 1, 1, 0, 50, 100, 10, 0, 0]))
     mu.mem_write(scheme + 0x3a, bytes([10, 3, 1, 0, 20, 0, 0, 0, 0, 0, 5, 0, 30, 0, 45, 20, 50]))
     mu.mem_write(scheme + 0x4c, bytes([10, 1, 0, 0, 75, 100, 50, 0, 0, 0, 5, 0, 45, 0, 25, 75, 100]))
+    mu.mem_write(scheme + 0x72, bytes([10, 1, 1, 0, 25, 100, 5, 1, 0]))
+    mu.mem_write(scheme + 0x7b, bytes([10, 1, 1, 0, 5, 50, 5, 6, 10]))
+    mu.mem_write(scheme + 0x84, bytes([10, 1, 1, 0, 5, 100, 5, 10, 15]))
+    mu.mem_write(scheme + 0x8d, bytes([10, 1, 0, 0, 5, 100, 20, 20, 25]))
     call(0x461410, 0, scheme)
 
 scape = 0
@@ -128,7 +134,7 @@ def bitmap():
     put(image, 0x8152cc)
     return image
 
-row = lambda weapon: 0xa1dd08 + WEAPONS[weapon] * 0x1d4
+row = lambda weapon: 0xa1dd08 + {**WEAPONS, **GUNS}[weapon] * 0x1d4
 
 class Game:
     def __init__(self, rects, water, wind, seed):
@@ -284,6 +290,71 @@ def flight(rng, rects):
         if tick % 10 == 1 or blasts: print('at', tick, game.seed(), *game.state())
     raise Exception('it never ends')
 
+# What bullets do to bodies: message 0x4c, which the base class takes as an impulse.
+impacts = {}
+def on_impact(uc, *_):
+    sp = uc.reg_read(UC_X86_REG_ESP)
+    _, _, what, _, data = get(sp, 5)
+    if what == 0x4c: impacts[uc.reg_read(UC_X86_REG_ECX)] = get(data, 6)
+mu.hook_add(UC_HOOK_CODE, on_impact, begin=0x40bba0, end=0x40bba0)
+stub(0x43fea0, 0x10, lambda *_: 0)            # a puff
+
+def bullet(rng, rects):
+    # One shot of 0x41e6b0 and 0x41f410, at tick 0; bodies of the base class, the first one fires.
+    weapon = rng.choice(list(GUNS))
+    seed, aim, facing = rng.getrandbits(32), rng.randint(0, 0x80) * 0x200, rng.choice((-1, 1))
+    round = rng.randint(1, get(row(weapon) + 0x38))
+    x, y = rng.randint(20 << 16, W - 20 << 16), rng.randint(20 << 16, H - 60 << 16)
+    bodies = [(x, y, 3)]
+    angle = (aim if facing > 0 else 0x20000 - aim) // 2
+    dx, dy = call(0x483ea0, 0, angle), call(0x483ef0, 0, angle)
+    for _ in range(rng.randint(0, 4)):
+        # Mostly about its way.
+        far = rng.randint(0, 200)
+        bodies.append((x + dx * far + rng.randint(-24 << 16, 24 << 16), y + dy * far + rng.randint(-24 << 16, 24 << 16),
+                       rng.choice((2, 2, 3, 4, 8))))
+    game = Game(rects, 10000, 0, seed)
+    put(game.g + 0x600, 1)
+    put(game.g + 0x20, scape)
+    put(scape, 0x83726c)
+    tasks = []
+    for bx, by, layer in bodies:
+        task = alloc(0x400)
+        call(0x40b930, task, game.parent, layer, 2)
+        put(task + 0x84, bx, by)
+        tasks.append(task)
+    worm = tasks[0]
+    put(worm + 0x17c, GUNS[weapon])
+    put(worm + 0x1b8, facing)
+    put(worm + 0x260, aim)
+    put(worm + 0x2a4, round, get(row(weapon) + 0x38))
+    put(worm + 0x358, row(weapon))
+    out, what = alloc(16), alloc(44)
+    blasts.clear()
+    impacts.clear()
+    call(0x41e6b0, worm, out, out + 4, out + 8, out + 12, 0)
+    put(what, 0, 0, *get(out, 4))
+    call(0x41f410, worm, row(weapon) + 0x38, what)
+    print('bullet', weapon, seed, aim, facing, round, *(v for b in bodies for v in b))
+    print('stops', *(blasts[0][:3] if blasts else ()))
+    print('after', game.seed(), *(v for t in tasks for v in get(t + 0x90, 2) + [impacts[t][5] if t in impacts else -1]))
+    return weapon, 'body' if set(impacts) - {worm} else 'land' if blasts else 'nothing', 'itself' if worm in impacts else ''
+
+def bullets(count, seed):
+    rng = random.Random(seed)
+    table()
+    landscape()
+    print('# By scripts/re/py/oracle.py bullets', count, seed, 'from w2.exe\'s own code.')
+    print('size', W, H)
+    seen = {}
+    for n in range(count):
+        if n % 25 == 0:
+            rects = terrain(rng)
+            print('land', *(v for r in rects for v in r))
+        end = bullet(rng, rects)
+        seen[end] = seen.get(end, 0) + 1
+    print(seen, file=sys.stderr)
+
 def main():
     flights, seed = int(sys.argv[1]), int(sys.argv[2])
     rng = random.Random(seed)
@@ -300,4 +371,5 @@ def main():
         end = flight(rng, rects)
         seen[end] = seen.get(end, 0) + 1
     print(seen, hits, file=sys.stderr)
-main()
+if sys.argv[1] == 'bullets': bullets(int(sys.argv[2]), int(sys.argv[3]))
+else: main()
