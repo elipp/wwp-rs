@@ -46,6 +46,25 @@ pub fn normalize(v: &mut [i32; 2]) -> i32 {
     length
 }
 
+/// Of a ratio within +-1.0. 0x483f40; its floats are all exact.
+fn small_atan(x: i32) -> i32 {
+    let square = mul(x, x);
+    let sum = [0x15cb, 0x2e1d, 0x548e, 0xfff7].iter().fold(1365, |sum, k| k - mul(sum, square));
+    (mul(sum, x) as i64 * ONE as i64 / 411774) as i32
+}
+
+/// The angle of direction (x, -up). 0x484160.
+pub fn atan2(x: i32, up: i32) -> i32 {
+    let angle = if x.abs() + up.abs() < 6 {
+        0
+    } else if up.abs() < x.abs() {
+        (if x >= 0 { 0x4000 } else { -0x4000 }) - small_atan(div(up, x))
+    } else {
+        small_atan(div(x, up)) + if up < 0 { 0x8000 } else { 0 }
+    };
+    angle & 0xffff
+}
+
 /// The logic random; returns the new seed. 0x432570.
 pub fn random(seed: &mut u32, tick: i32) -> u32 {
     *seed = (tick as u32).wrapping_add(*seed).wrapping_mul(0x19660d).wrapping_add(0x3c6ef35f);
@@ -70,6 +89,13 @@ mod tests {
         assert_eq!([sin(0x2000), cos(0x2000), cos(0x6000)], [46340, 46340, -46340]);
         // Halfway between 0 and 402.
         assert_eq!([sin(0x20), sin(0x40)], [201, 402]);
+    }
+
+    #[test]
+    fn angles() {
+        let angles = [[0, 1], [1, 1], [1, 0], [1, -1], [0, -1], [-1, 0]].map(|[x, up]| atan2(x * ONE, up * ONE));
+        assert_eq!(angles, [0, 0x2000, 0x4000, 0x6000, 0x8000, 0xc000]);
+        assert_eq!(atan2(2, 3), 0);
     }
 
     #[test]

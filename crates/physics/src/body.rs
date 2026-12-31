@@ -1,7 +1,8 @@
-//! `GameCollisionTask` (0x40b930) and what a step does to one body alone. Ropes (+0xc4) are left out.
+//! `GameCollisionTask` (0x40b930) and what a step does to one body alone. Ropes: `rope`.
 
 use crate::fixed::{ONE, div, mul};
 use crate::missile::Missile;
+use crate::rope::Rope;
 use crate::worm::Worm;
 
 pub mod layer {
@@ -10,6 +11,8 @@ pub mod layer {
     pub const WORM: u32 = 2;
     pub const BUSY_WORM: u32 = 3;
     pub const JUMPER: u32 = 4;
+    /// On a rope, or just off it.
+    pub const ROPED: u32 = 5;
     pub const GRAVE: u32 = 0xb;
     pub const MISSILE: u32 = 0xd;
 }
@@ -83,6 +86,8 @@ pub struct Body {
     pub asleep: bool,
     pub in_water: bool,
     pub falling: bool,
+    /// +0xc4.
+    pub rope: Option<Rope>,
     /// How much explosions push it. +0xd4.
     pub push: i32,
     /// Collected. +0xdc.
@@ -120,6 +125,7 @@ impl Body {
             asleep: false,
             in_water: false,
             falling: false,
+            rope: None,
             push: ONE,
             damage: 0,
             immune: false,

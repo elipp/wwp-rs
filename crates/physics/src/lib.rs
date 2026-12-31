@@ -6,6 +6,7 @@ pub mod body;
 pub mod fixed;
 mod gun;
 pub mod missile;
+pub mod rope;
 pub mod shape;
 pub mod turn;
 pub mod weapon;

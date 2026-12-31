@@ -549,3 +549,102 @@ fn a_mortar_fires_at_full_power_at_once() {
         assert_eq!((ticks == 1, world.bodies()[1].speed), (!charges, [24 * ONE, 0]));
     }
 }
+
+/// Under a roof, the rope up, held by it.
+fn hanging(x: i32) -> (World, u32) {
+    let (mut world, id) = standing(|_, y| y >= 600 || (380..400).contains(&y), x);
+    world.tick(&[Input::Select(id), act(id, Act::Choose(Weapon::NinjaRope))]);
+    until(&mut world, 60, |w| worm(w, id).anim.id == 0x225);
+    for _ in 0..64 {
+        world.tick(&[act(id, Act::Up)]);
+    }
+    assert_eq!(worm(&world, id).aim, ONE);
+    world.tick(&[act(id, Act::Fire)]);
+    assert_eq!((worm(&world, id).state, worm(&world, id).anim.id), (State::Roping, 0x228));
+    // 193 px, 20 a tick.
+    assert_eq!(until(&mut world, 30, |w| worm(w, id).state == State::Hanging), 9);
+    (world, id)
+}
+
+#[test]
+fn the_rope_holds_reels_and_swings() {
+    let (mut world, id) = hanging(500);
+    assert_eq!((body(&world, id).layer, worm(&world, id).anim.id), (layer::ROPED, 0x9e));
+    for _ in 0..20 {
+        world.tick(&[act(id, Act::Up)]);
+    }
+    let y = body(&world, id).at[1] >> 16;
+    assert!((505..=520).contains(&y), "{y}");
+    for _ in 0..5 {
+        world.tick(&[act(id, Act::Down)]);
+    }
+    assert!((19..=21).contains(&((body(&world, id).at[1] >> 16) - y)));
+    let mut far = 0;
+    for _ in 0..60 {
+        world.tick(&[act(id, Act::Right)]);
+        far = far.max((body(&world, id).at[0] >> 16) - 500);
+        assert_eq!(worm(&world, id).state, State::Hanging);
+    }
+    assert!(far > 30, "{far}");
+}
+
+#[test]
+fn it_lets_go_and_shoots_again() {
+    let (mut world, id) = hanging(500);
+    for _ in 0..25 {
+        world.tick(&[act(id, Act::Up)]);
+    }
+    for _ in 0..15 {
+        world.tick(&[act(id, Act::Right)]);
+    }
+    world.tick(&[act(id, Act::Jump)]);
+    assert_eq!(worm(&world, id).state, State::LetGo);
+    assert!(body(&world, id).rope.is_none());
+    world.tick(&[act(id, Act::Fire)]);
+    until(&mut world, 30, |w| worm(w, id).state == State::Hanging);
+    // One more was all.
+    world.tick(&[act(id, Act::Jump)]);
+    world.tick(&[act(id, Act::Fire)]);
+    assert!(!worm(&world, id).hook.flying);
+    until(&mut world, 200, |w| worm(w, id).state != State::LetGo);
+    until(&mut world, 400, |w| worm(w, id).state == State::Standing);
+}
+
+#[test]
+fn a_jumping_worm_shoots_the_rope_and_a_miss_changes_nothing() {
+    let (mut world, id) = standing(|_, y| y >= 600 || (380..400).contains(&y), 500);
+    world.tick(&[Input::Select(id), act(id, Act::Choose(Weapon::NinjaRope)), act(id, Act::JumpUp)]);
+    until(&mut world, 40, |w| worm(w, id).state == State::Jumping);
+    // Its lowest aim, level: nothing there.
+    world.tick(&[act(id, Act::Fire)]);
+    assert!(worm(&world, id).hook.flying && worm(&world, id).state == State::Jumping);
+    until(&mut world, 30, |w| !worm(w, id).hook.flying);
+    until(&mut world, 200, |w| worm(w, id).state == State::Standing);
+}
+
+#[test]
+fn a_blast_at_the_rope_cuts_it() {
+    let (mut world, id) = hanging(500);
+    world.tick(&[Input::Explode { at: at(515, 440), size: 10 }]);
+    // Not at the worm.
+    assert_eq!((worm(&world, id).state, worm(&world, id).health), (State::LetGo, HEALTH));
+    let (mut world, id) = hanging(500);
+    world.tick(&[Input::Explode { at: at(560, 440), size: 10 }]);
+    assert_eq!(worm(&world, id).state, State::Hanging);
+}
+
+#[test]
+fn a_missile_leaves_the_rope_as_the_worm_goes() {
+    let (mut world, id) = hanging(500);
+    for _ in 0..20 {
+        world.tick(&[act(id, Act::Up)]);
+    }
+    for _ in 0..12 {
+        world.tick(&[act(id, Act::Right)]);
+    }
+    world.tick(&[act(id, Act::Choose(Weapon::Grenade))]);
+    world.tick(&[act(id, Act::Fire)]);
+    assert_eq!((worm(&world, id).state, world.bodies().len()), (State::Hanging, 2));
+    let [worm, missile] = [0, 1].map(|i| world.bodies()[i].speed);
+    assert!((0..2).all(|k| (worm[k] - missile[k]).abs() < 0x100), "{worm:?} {missile:?}");
+}

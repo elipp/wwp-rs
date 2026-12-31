@@ -1,6 +1,7 @@
 # Runs w2.exe's own missile code in an emulator and writes reference cases for crates/physics/tests/reference.rs:
 #   env -u UV_PROJECT -u UV_PROJECT_ENVIRONMENT uv run -q --no-project --with unicorn scripts/re/py/oracle.py FLIGHTS SEED > FILE
 #   ... oracle.py bullets COUNT SEED > FILE  (for crates/physics/src/gun.rs)
+#   ... oracle.py ropes COUNT SEED > FILE    (for crates/physics/src/rope.rs)
 # Real: weapons' table 0x461410, aim 0x41e6b0, launch 0x421f20, constructor 0x4133f0, step 0x408750 with masks, the missiles' parent
 # (Task_Filter, 0x447ae0) with update 0x413d10, clusters 0x4139d0, destructor 0x414620, craters 0x492ff0.
 # Faked: malloc, messages (0x438150; explosions are noted and dig), effects, sounds of the worm, the fuse's label, the game's struct.
@@ -371,5 +372,87 @@ def main():
         end = flight(rng, rects)
         seen[end] = seen.get(end, 0) + 1
     print(seen, hits, file=sys.stderr)
-if sys.argv[1] == 'bullets': bullets(int(sys.argv[2]), int(sys.argv[3]))
+# The rope: a Task_Worm made by the base class's constructor, with the worm's table and mask. Real: shot 0x41d850, 0x41d8e0, chain
+# 0x40adc0, 0x40afc0, input 0x416da0, step 0x4083a0 with the swing 0x4077f0, hits 0x417ad0. Faked: the change of state 0x417bd0.
+ROPE = 0xa1dd08 + 0x25 * 0x1d4
+states = []
+def rope_state(this, a):
+    states.append(a[0])
+    put(this + 0xf8, a[0])
+    if a[0] == 0x18: put(this + 0x78, 0xfc28 if mu.mem_read(ROPE + 0x36, 1)[0] else 0xfeb8, 0x9999, 0x3ae1)
+stub_rope = lambda: (stub(0x417bd0, 4, rope_state), stub(0x43f200, 0x14, lambda *_: 0), stub(0x43f150, 0x14, lambda *_: 0),
+    stub(0x426910, 0xc, lambda *_: 0), stub(0x4268c0, 0xc, lambda *_: 0), stub(0x414d80, 0, lambda *_: 0), stub(0x43f1c0, 4, lambda *_: 0),
+    watch(0x407bbd, 'straightens'), watch(0x407bdc, 'bends'), watch(0x407c0a, 'hits'), watch(0x417ba7, 'pushed off'),
+    watch(0x408570, 'held back'), watch(0x40b243, 'reels'))
+
+def rope(rng, rects):
+    seed = 0
+    shots, length, lowest = rng.choice(((1, 90, 1), (1, 90, 1), (3, 100, 1), (3, 200, 0)))
+    mu.mem_write(ROPE + 0x34, bytes([shots, length, lowest]))
+    game = Game(rects, 10000, 0, seed)
+    put(game.g + 0x20, scape)
+    put(scape, 0x83726c)
+    image = alloc(0x2c)
+    call(0x401660, image, 16, 16, 1)
+    put(image, 0x8152cc)
+    for i in range(9 * 16): call(0x404160, image, i % 9, i // 9, 1)
+    mask = alloc(0x9c)
+    call(0x4933c0, mask, 0, 0, 9, 16, 4, 9, image)
+    put(game.g + 0x164 + 3 * 4, mask)
+    worm = alloc(0x400)
+    call(0x40b930, worm, game.parent, 5, 3)
+    put(worm, 0x815e8c)
+    x, y = rng.randint(20 << 16, W - 20 << 16), rng.randint(80 << 16, H - 40 << 16)
+    vx, vy = rng.randint(-0x80000, 0x80000), rng.randint(-0x80000, 0x40000)
+    angle = rng.randint(0x4000, 0xc000)
+    put(worm + 0x38, 0x1083c6, 3, 1)
+    put(worm + 0x84, x, y)
+    put(worm + 0x90, vx, vy)
+    put(worm + 0xf8, 0x10)
+    put(worm + 0x17c, 0x25)
+    put(worm + 0x358, ROPE)
+    states.clear()
+    call(0x41d850, worm, angle)
+    lines, ticks, held = [], 0, 0
+    print('rope', x, y, vx, vy, angle, shots, length, lowest, end='')
+    keys = []
+    for tick in range(1, 400):
+        if get(worm + 0xf8) == 0x18:
+            game.step()
+            if rng.random() < 0.08: held = rng.choice((0, 1, 2, 1, 2, 4, 8, 5, 6, 9, 10))
+        put(worm + 0x1e4, held >> 2 & 1, held >> 3 & 1, held & 1, held >> 1 & 1)
+        call(0x41d8e0, worm)
+        if get(worm + 0xf8) == 0x18: call(0x416da0, worm)
+        elif not get(worm + 0x26c): break
+        put(game.g + 0x5d8, tick)
+        keys.append('%x' % held)
+        if tick % 10 == 0 or states:
+            n, at = get(worm + 0xd8), get(worm + 0xf4)
+            joints = get(at, 2 * n) if n else []
+            joints = [v for i in range(0, 2 * n, 2) if joints[i] or joints[i + 1] for v in (i // 2, joints[i], joints[i + 1])]
+            lines.append(('at', tick, *get(worm + 0x84, 5), get(worm + 0xd0), n, *joints))
+            states.clear()
+    print('', ''.join(keys) or '-')
+    for l in lines: print(*l)
+    print('end', len(keys))
+    return 'held' if len(keys) == 399 else 'missed'
+
+def ropes(count, seed):
+    rng = random.Random(seed)
+    table()
+    landscape()
+    stub_rope()
+    print('# By scripts/re/py/oracle.py ropes', count, seed, 'from w2.exe\'s own code.')
+    print('size', W, H)
+    seen = {}
+    for n in range(count):
+        if n % 25 == 0:
+            rects = terrain(rng)
+            print('land', *(v for r in rects for v in r))
+        end = rope(rng, rects)
+        seen[end] = seen.get(end, 0) + 1
+    print(seen, hits, file=sys.stderr)
+
+if sys.argv[1] == 'ropes': ropes(int(sys.argv[2]), int(sys.argv[3]))
+elif sys.argv[1] == 'bullets': bullets(int(sys.argv[2]), int(sys.argv[3]))
 else: main()

@@ -17,6 +17,7 @@ pub enum Weapon {
     Handgun = 12,
     Uzi = 13,
     Minigun = 14,
+    NinjaRope = 37,
 }
 
 /// What a missile's sprite shows. +0x64.
@@ -105,10 +106,23 @@ pub enum Hit {
     Uzi = 5,
 }
 
+/// Row 0x25's bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Line {
+    /// In the air, after the first; < 0: no limit. +0x34.
+    pub(crate) shots: i32,
+    /// Percent of 420 px. +0x35.
+    pub(crate) length: i32,
+    /// On the speed, a tick; code in the original (0x417bd0), by +0x36: 0xfeb8 if that is 0.
+    pub(crate) drag: i32,
+}
+
 #[derive(Debug)]
 pub enum Load {
     Missile(Shell),
     Gun(Gun),
+    /// `World::line`.
+    Rope,
 }
 
 #[derive(Debug)]
@@ -123,7 +137,8 @@ pub struct Row {
     pub(crate) power: Option<i32>,
     /// Px from the worm to its start. 0x41e6b0.
     pub(crate) ahead: i32,
-    /// Highest aim. 0x41eb80, 0x4206e0.
+    /// 0x41eb80, 0x4206e0.
+    pub(crate) lowest: i32,
     pub(crate) highest: i32,
     pub(crate) hand: Hand,
 }
@@ -149,14 +164,14 @@ impl Row {
     pub fn shell(&self) -> Option<&Shell> {
         match &self.load {
             Load::Missile(shell) => Some(shell),
-            Load::Gun(_) => None,
+            _ => None,
         }
     }
 
     pub fn gun(&self) -> Option<&Gun> {
         match &self.load {
             Load::Gun(gun) => Some(gun),
-            Load::Missile(_) => None,
+            _ => None,
         }
     }
 
@@ -198,7 +213,7 @@ const fn throwing(hold: u32, raise: u32) -> Hand {
 }
 
 const fn gun(gun: Gun, uses: i32, hand: Hand) -> Row {
-    Row { uses, cries: false, load: Load::Gun(gun), clusters: None, power: None, ahead: 0, highest: ONE, hand }
+    Row { uses, cries: false, load: Load::Gun(gun), clusters: None, power: None, ahead: 0, lowest: 0, highest: ONE, hand }
 }
 
 /// Bursts by touch.
@@ -244,6 +259,7 @@ const BAZOOKA: Row = Row {
     clusters: None,
     power: None,
     ahead: 14,
+    lowest: 0,
     highest: ONE,
     hand: LAUNCHER,
 };
@@ -263,6 +279,7 @@ const MORTAR: Row = Row {
     }),
     power: Some(100),
     ahead: 14,
+    lowest: 0,
     highest: 0xfc00,
     hand: LAUNCHER,
 };
@@ -274,6 +291,7 @@ const GRENADE: Row = Row {
     clusters: None,
     power: None,
     ahead: 0,
+    lowest: 0,
     highest: ONE,
     hand: throwing(0x24c, 0x145),
 };
@@ -302,6 +320,7 @@ const CLUSTER_BOMB: Row = Row {
     }),
     power: None,
     ahead: 0,
+    lowest: 0,
     highest: ONE,
     hand: throwing(0x24f, 0x148),
 };
@@ -322,6 +341,7 @@ const BANANA_BOMB: Row = Row {
     }),
     power: None,
     ahead: 0,
+    lowest: 0,
     highest: ONE,
     hand: throwing(0x252, 0x14b),
 };
@@ -350,8 +370,23 @@ const MINIGUN: Row = gun(
     Hand { hold: 0x246, raise: 0x203, cock: None, shot: Some(0x249), lower: None, wait: 0 },
 );
 
+/// With the scheme's power 3 it is 3 shots, 100 %.
+pub(crate) const LINE: Line = Line { shots: 1, length: 90, drag: 0xfc28 };
+
+const NINJA_ROPE: Row = Row {
+    uses: 1,
+    cries: false,
+    load: Load::Rope,
+    clusters: None,
+    power: None,
+    ahead: 0,
+    lowest: 0x8000,
+    highest: ONE,
+    hand: Hand { hold: 0x225, raise: 0x1ee, cock: None, shot: Some(0x228), lower: Some(0x1f1), wait: 0 },
+};
+
 impl Weapon {
-    pub const ALL: [Weapon; 9] = [
+    pub const ALL: [Weapon; 10] = [
         Weapon::Bazooka,
         Weapon::Mortar,
         Weapon::Grenade,
@@ -361,6 +396,7 @@ impl Weapon {
         Weapon::Handgun,
         Weapon::Uzi,
         Weapon::Minigun,
+        Weapon::NinjaRope,
     ];
 
     pub fn row(self) -> &'static Row {
@@ -374,6 +410,7 @@ impl Weapon {
             Weapon::Handgun => &HANDGUN,
             Weapon::Uzi => &UZI,
             Weapon::Minigun => &MINIGUN,
+            Weapon::NinjaRope => &NINJA_ROPE,
         }
     }
 }

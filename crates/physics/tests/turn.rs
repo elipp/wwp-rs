@@ -16,8 +16,16 @@ const HEIGHT: usize = 700;
 
 /// A floor at y 600, water at the map's bottom; every worm is 9x16.
 fn game_at(scheme: Scheme, seed: u32, teams: &[&[i32]]) -> Game {
+    game_under(0, scheme, seed, teams)
+}
+
+/// With a roof of `roof` px from y 400 on, with gaps.
+fn game_under(roof: usize, scheme: Scheme, seed: u32, teams: &[&[i32]]) -> Game {
     let mut image = Img { palette: Palette(vec![[0, 9, 0]]), pixels: Pixels::new(WIDTH, HEIGHT) };
     image.pixels.data[600 * WIDTH..].fill(1);
+    for (i, pixel) in image.pixels.data[400 * WIDTH..][..roof * WIDTH].iter_mut().enumerate() {
+        *pixel = (i % WIDTH % 200 < 160) as u8;
+    }
     let soil = Img { palette: Palette::default(), pixels: Pixels::new(256, 256) };
     let grenade = Shape::full(7, 5, [3, 2]);
     let mut worm = Mask::new(9, 16);
@@ -705,4 +713,105 @@ fn a_shot_at_ones_feet_hurts() {
     until(&mut game, 60, |g| g.active().is_none());
     assert!(worm(&game, id).health < HEALTH);
     assert_eq!(begin(&mut game), 3 - id);
+}
+
+/// Up and held.
+fn rope(game: &mut Game) -> u32 {
+    let id = begin(game);
+    act(game, Act::Choose(Weapon::NinjaRope));
+    until(game, 60, |g| worm(g, id).anim.id == 0x225);
+    for _ in 0..64 {
+        act(game, Act::Up);
+    }
+    act(game, Act::Fire);
+    until(game, 30, |g| worm(g, id).state == State::Hanging);
+    id
+}
+
+#[test]
+fn the_rope_costs_no_turn_but_lengthens_the_retreat() {
+    let mut game = game_under(20, quick(), 0, &[&[300], &[1700]]);
+    let id = rope(&mut game);
+    let clock = game.clock();
+    for _ in 0..50 {
+        game.tick(&[]);
+    }
+    assert_eq!((game.clock(), game.retreat(), active(&game)), (clock - 1000, 0, id));
+    // Off, to the ground, and it goes on.
+    for _ in 0..12 {
+        act(&mut game, Act::Down);
+    }
+    act(&mut game, Act::Jump);
+    until(&mut game, 300, |g| worm(g, id).state.eq(&State::Standing));
+    assert_eq!((active(&game), game.retreat()), (id, 0));
+    throw(&mut game, 5000, 10);
+    assert_eq!(game.retreat(), 5000);
+}
+
+#[test]
+fn the_retreats_end_drops_it_off_the_rope() {
+    let mut game = game_under(20, quick(), 0, &[&[300], &[1700]]);
+    let id = rope(&mut game);
+    act(&mut game, Act::Choose(Weapon::Grenade));
+    act(&mut game, Act::Fire);
+    assert_eq!((game.retreat(), worm(&game, id).state), (5000, State::Hanging));
+    // Still reels.
+    let y = body(&game, id).unwrap().at[1];
+    act(&mut game, Act::Up);
+    assert!(body(&game, id).unwrap().at[1] < y);
+    // The grenade below it may do so earlier.
+    until(&mut game, 260, |g| worm(g, id).state != State::Hanging);
+    until(&mut game, 1500, |g| g.active().is_some_and(|a| a.worm != id));
+}
+
+#[test]
+fn the_clocks_end_drops_it_off_the_rope() {
+    let mut game = game_under(20, Scheme { turn: 6, ..quick() }, 0, &[&[300], &[1700]]);
+    let id = rope(&mut game);
+    until(&mut game, 310, |g| g.active().is_none());
+    assert!(body(&game, id).unwrap().rope.is_none());
+}
+
+/// Nonsense on ropes: nothing panics, all rounds end.
+#[test]
+fn soak_on_ropes() {
+    std::thread::scope(|scope| {
+        for seed in 0..6u32 {
+            scope.spawn(move || {
+                let scheme = Scheme { round: 60, turn: 12, hot_seat: 0, ..Scheme::default() };
+                let mut game = game_under(20, scheme, seed, &[&[200, 700, 1200, 1600], &[300, 800, 1300, 1700]]);
+                let (mut dice, mut held, mut ticks, mut hung) = (seed, Act::Left, 0, 0);
+                while !game.ended() {
+                    dice = dice.wrapping_mul(0x19660d).wrapping_add(0x3c6ef35f);
+                    let roll = dice >> 16;
+                    let mut inputs = Vec::new();
+                    if let Some(active) = game.active() {
+                        let mut act = |act| inputs.push(Input::Worm { id: active.worm, act });
+                        match roll % 128 {
+                            0 => held = Act::Left,
+                            1 => held = Act::Right,
+                            2 | 3 => held = Act::Up,
+                            4 => held = Act::Down,
+                            5 => act(Act::Jump),
+                            6..10 => act(Act::Fire),
+                            10 => act(Act::Release),
+                            11..14 => act(Act::Choose(Weapon::NinjaRope)),
+                            14 => act(Act::Choose(Weapon::ALL[roll as usize / 128 % Weapon::ALL.len()])),
+                            _ => {}
+                        }
+                        act(held);
+                    }
+                    game.tick(&inputs);
+                    for body in game.world.bodies() {
+                        let state = body.worm().map(|w| w.state);
+                        assert_eq!(body.rope.is_some(), state == Some(State::Hanging));
+                        hung += body.rope.is_some() as i32;
+                    }
+                    ticks += 1;
+                    assert!(ticks < 200_000, "seed {seed}");
+                }
+                assert!(hung > 100, "seed {seed}: {hung}");
+            });
+        }
+    });
 }

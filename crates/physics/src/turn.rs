@@ -8,7 +8,7 @@ use crate::fixed::ONE;
 use crate::missile::TICK_MS;
 use crate::weapon::Weapon;
 use crate::world::{Event, Input, World};
-use crate::worm::{Act, FALL_DAMAGE, HEALTH, Worm};
+use crate::worm::{Act, FALL_DAMAGE, HEALTH, State, Worm};
 
 /// The teams' bars slide by it, a tick. 0x44b000.
 const SLIDE: i32 = 0xccc;
@@ -32,6 +32,8 @@ pub struct Scheme {
     /// s.
     pub hot_seat: i32,
     pub retreat: i32,
+    /// At least this once it was on the rope.
+    pub rope_retreat: i32,
     pub show_round: bool,
     pub fall_damage: bool,
     /// The mortar's power by holding fire, too. Not in the game.
@@ -54,6 +56,7 @@ impl Default for Scheme {
         Self {
             hot_seat: 5,
             retreat: 3,
+            rope_retreat: 5,
             show_round: false,
             fall_damage: true,
             charge_all: false,
@@ -484,9 +487,7 @@ impl Game {
 
     /// Messages 0x36, 0x37.
     fn set_control(&mut self, id: u32, control: bool) {
-        if let Some((_, worm)) = self.world.worms_mut().find(|&(i, _)| i == id) {
-            worm.control = control;
-        }
+        self.world.set_control(id, control);
         self.paused = !control;
     }
 
@@ -512,6 +513,10 @@ impl Game {
                 self.end_turn(true);
                 return;
             }
+        }
+        // 0x452c40.
+        if self.active.and_then(|a| self.body(a.worm)).is_some_and(|(_, w)| w.state == State::Hanging) {
+            self.retreat = self.retreat.max(self.scheme.rope_retreat * 1000);
         }
         if let Some(active) = self.active
             && self.go_on(active)

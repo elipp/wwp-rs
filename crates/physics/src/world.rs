@@ -6,7 +6,7 @@ use crate::body::{Body, Grave, Kind, POINT, Side, WATER, layer, travel};
 use crate::fixed::{ONE, div, mul, normalize, random};
 use crate::missile::Throw;
 use crate::shape::{MISSILE, Shape};
-use crate::weapon::Weapon;
+use crate::weapon::{LINE, Line, Weapon};
 use crate::worm::{Act, FALL_DAMAGE, State};
 
 pub const GRAVITY: i32 = 0x3d70;
@@ -103,6 +103,8 @@ pub struct World {
     pub fall_damage: i32,
     /// Ignores `Row::power`: all weapons charge. Not in the game.
     pub charge_all: bool,
+    /// The ninja rope's; the scheme's.
+    pub(crate) line: Line,
     /// 0: all is at rest. +0x5e8.
     pub(crate) busy: i32,
     /// The last shot is out: message 0x4b.
@@ -130,6 +132,7 @@ impl World {
             top: TOP,
             fall_damage: FALL_DAMAGE,
             charge_all: false,
+            line: LINE,
             busy: 0,
             shot: false,
             gravity: GRAVITY,
@@ -327,7 +330,7 @@ impl World {
 
     /// 0x4083a0.
     /// `index`: from 1.
-    fn step(&mut self, i: usize, index: i32) {
+    pub(crate) fn step(&mut self, i: usize, index: i32) {
         let body = &mut self.bodies[i];
         if body.immovable {
             return;
@@ -346,7 +349,11 @@ impl World {
         if !self.swim(i, was_in_water) {
             self.fall(i);
         }
-        let mut time = ONE;
+        let roped = self.bodies[i].rope.is_some();
+        if roped {
+            self.swings(i);
+        }
+        let mut time = if roped { 0 } else { ONE };
         for _ in 0..2 {
             if time == 0 {
                 break;
@@ -362,7 +369,9 @@ impl World {
             }
         }
         let body = &mut self.bodies[i];
-        body.roll();
+        if !roped {
+            body.roll();
+        }
         body.limit_speed();
         if body.speed == [0, 0] && self.test_beside(i, [0, ONE]).is_some() {
             self.bodies[i].falling = false;
@@ -407,6 +416,13 @@ impl World {
         let body = &self.bodies[i];
         let gravity = mul(self.gravity, body.gravity);
         if gravity == 0 {
+            return;
+        }
+        // 0x408250.
+        if body.rope.is_some() {
+            let body = &mut self.bodies[i];
+            body.speed[1] += gravity;
+            body.falling = true;
             return;
         }
         let wind = mul(self.wind, body.wind);
@@ -528,7 +544,7 @@ impl World {
 
     /// What body `i` would touch at `at`: the lowest layer first. What it overlaps where it is now doesn't count.
     /// 0x4087a0.
-    fn test(&mut self, i: usize, at: [i32; 2]) -> Option<Other> {
+    pub(crate) fn test(&mut self, i: usize, at: [i32; 2]) -> Option<Other> {
         let Body { collides, shape, .. } = self.bodies[i];
         if collides & POINT != 0 && collides & 1 << layer::LAND != 0 {
             return self.land.solid(at[0] >> 16, at[1] >> 16).then_some(Other::Land);
@@ -586,12 +602,15 @@ impl World {
             }
             let mut way = [body.at[0].wrapping_sub(at[0]), body.at[1].wrapping_sub(at[1])];
             let distance = normalize(&mut way);
-            if distance > radius {
-                continue;
-            }
-            let damage = mul(size, div(radius - distance, radius));
+            let damage = if distance > radius { 0 } else { mul(size, div(radius - distance, radius)) };
             if damage != 0 {
                 body.impulse(way.map(|u| mul(damage * u / 5, body.push) * strength / 100));
+            }
+            if self.rope_near(i, at, size) {
+                self.set_state(i, State::LetGo);
+            }
+            let body = &mut self.bodies[i];
+            if damage != 0 {
                 if let Kind::Grave(_) = body.kind {
                     // Up or down only.
                     body.speed[0] = 0;
