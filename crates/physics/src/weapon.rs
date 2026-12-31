@@ -17,12 +17,16 @@ pub enum Weapon {
     Handgun = 12,
     Uzi = 13,
     Minigun = 14,
+    Dynamite = 21,
+    Mine = 22,
     NinjaRope = 37,
 }
 
 /// What a missile's sprite shows. +0x64.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Faces {
+    /// How far its fuse is.
+    Fuse = 0,
     /// Its body's angle.
     Angle = 1,
     /// The way it flies.
@@ -121,12 +125,16 @@ pub(crate) struct Line {
 pub enum Load {
     Missile(Shell),
     Gun(Gun),
+    /// `mine`.
+    Mine,
     /// `World::line`.
     Rope,
 }
 
 #[derive(Debug)]
 pub struct Row {
+    /// s; the greater of it and the scheme's counts. +0x18.
+    pub(crate) retreat: i32,
     /// Pulls a turn. +0x10.
     pub(crate) uses: i32,
     /// Its thrower says something before it bursts. +0x40.
@@ -146,6 +154,9 @@ pub struct Row {
 /// Animations of the worm that holds it; code in the original.
 #[derive(Debug)]
 pub(crate) struct Hand {
+    /// Up, down and power are the player's. `false` for what is put down (row +0x2c = 2): ahead of the worm, also in a jump
+    /// or on the rope; `hold` then plays by itself, forward to raise it and backward to put it away.
+    pub aims: bool,
     /// Phase: the aim. 0x41e300.
     pub hold: u32,
     /// Backward: put away. 0x4206e0.
@@ -180,6 +191,11 @@ impl Row {
         self.shell().is_some_and(|s| s.fuse == 0)
     }
 
+    /// Has a crosshair.
+    pub fn aims(&self) -> bool {
+        self.hand.aims
+    }
+
     pub fn takes_bounce(&self) -> bool {
         self.shell().is_some_and(|s| s.bounce == 0)
     }
@@ -189,7 +205,7 @@ impl Hand {
     /// What puts it away from animation `id`, if that is one of its. 0x9255c8.
     pub fn lowered(&self, id: u32) -> Option<u32> {
         match self.shot {
-            _ if id == self.hold => Some(self.raise | REVERSED),
+            _ if id == self.hold && self.aims => Some(self.raise | REVERSED),
             shot if shot == Some(id) => self.lower,
             _ => None,
         }
@@ -206,14 +222,14 @@ const TOUCHED: u32 = 0x867e;
 /// Land, worms, 6, crates, 15. Neither mines nor missiles.
 const SOLID: u32 = 0x865e;
 
-const LAUNCHER: Hand = Hand { hold: 0x219, raise: 0x1c0, cock: None, shot: None, lower: None, wait: 0 };
+const LAUNCHER: Hand = Hand { aims: true, hold: 0x219, raise: 0x1c0, cock: None, shot: None, lower: None, wait: 0 };
 
 const fn throwing(hold: u32, raise: u32) -> Hand {
-    Hand { hold, raise, cock: None, shot: Some(0x25b), lower: Some(0x1b7), wait: 5 }
+    Hand { aims: true, hold, raise, cock: None, shot: Some(0x25b), lower: Some(0x1b7), wait: 5 }
 }
 
 const fn gun(gun: Gun, uses: i32, hand: Hand) -> Row {
-    Row { uses, cries: false, load: Load::Gun(gun), clusters: None, power: None, ahead: 0, lowest: 0, highest: ONE, hand }
+    Row { retreat: 0, uses, cries: false, load: Load::Gun(gun), clusters: None, power: None, ahead: 0, lowest: 0, highest: ONE, hand }
 }
 
 /// Bursts by touch.
@@ -253,6 +269,7 @@ const BOMB: Shell = Shell {
 };
 
 const BAZOOKA: Row = Row {
+    retreat: 0,
     uses: 1,
     cries: false,
     load: Load::Missile(ROCKET),
@@ -265,6 +282,7 @@ const BAZOOKA: Row = Row {
 };
 
 const MORTAR: Row = Row {
+    retreat: 0,
     uses: 1,
     cries: false,
     load: Load::Missile(Shell { strength: 0, size: 15, sprite: 0x40, wind: 0, ..ROCKET }),
@@ -285,6 +303,7 @@ const MORTAR: Row = Row {
 };
 
 const GRENADE: Row = Row {
+    retreat: 0,
     uses: 1,
     cries: true,
     load: Load::Missile(BOMB),
@@ -297,6 +316,7 @@ const GRENADE: Row = Row {
 };
 
 const CLUSTER_BOMB: Row = Row {
+    retreat: 0,
     uses: 1,
     cries: true,
     load: Load::Missile(Shell { lower: 0, strength: 0, size: 20, sprite: 0x41, ..BOMB }),
@@ -328,6 +348,7 @@ const CLUSTER_BOMB: Row = Row {
 const BANANA: Shell = Shell { lower: 50, size: 75, sprite: 0x3f, bounce: 60, ..BOMB };
 
 const BANANA_BOMB: Row = Row {
+    retreat: 0,
     uses: 1,
     cries: true,
     load: Load::Missile(BANANA),
@@ -349,31 +370,32 @@ const BANANA_BOMB: Row = Row {
 const SHOTGUN: Row = gun(
     Gun { shots: 1, pause: 500, spread: 0, strength: 100, size: 25, hit: Hit::Shotgun },
     2,
-    Hand { hold: 0x22b, raise: 0x1f7, cock: Some(0x22e), shot: Some(0x231), lower: None, wait: 10 },
+    Hand { aims: true, hold: 0x22b, raise: 0x1f7, cock: Some(0x22e), shot: Some(0x231), lower: None, wait: 10 },
 );
 
 const HANDGUN: Row = gun(
     Gun { shots: 6, pause: 500, spread: 10, strength: 50, size: 5, hit: Hit::Handgun },
     1,
-    Hand { hold: 0x23a, raise: 0x200, cock: None, shot: Some(0x23d), lower: None, wait: 2 },
+    Hand { aims: true, hold: 0x23a, raise: 0x200, cock: None, shot: Some(0x23d), lower: None, wait: 2 },
 );
 
 const UZI: Row = gun(
     Gun { shots: 10, pause: 0, spread: 15, strength: 100, size: 5, hit: Hit::Uzi },
     1,
-    Hand { hold: 0x240, raise: 0x1f4, cock: None, shot: Some(0x243), lower: None, wait: 2 },
+    Hand { aims: true, hold: 0x240, raise: 0x1f4, cock: None, shot: Some(0x243), lower: None, wait: 2 },
 );
 
 const MINIGUN: Row = gun(
     Gun { shots: 20, pause: 0, spread: 25, strength: 100, size: 5, hit: Hit::Minigun },
     1,
-    Hand { hold: 0x246, raise: 0x203, cock: None, shot: Some(0x249), lower: None, wait: 0 },
+    Hand { aims: true, hold: 0x246, raise: 0x203, cock: None, shot: Some(0x249), lower: None, wait: 0 },
 );
 
 /// The scheme's power 3; the built-in default, 2, has 1 shot, 90 %.
 pub(crate) const LINE: Line = Line { shots: 3, length: 100, drag: 0xfc28 };
 
 const NINJA_ROPE: Row = Row {
+    retreat: 0,
     uses: 1,
     cries: false,
     load: Load::Rope,
@@ -382,11 +404,43 @@ const NINJA_ROPE: Row = Row {
     ahead: 0,
     lowest: 0x8000,
     highest: ONE,
-    hand: Hand { hold: 0x225, raise: 0x1ee, cock: None, shot: Some(0x228), lower: Some(0x1f1), wait: 0 },
+    hand: Hand { aims: true, hold: 0x225, raise: 0x1ee, cock: None, shot: Some(0x228), lower: Some(0x1f1), wait: 0 },
 };
 
+const fn laid(load: Load, cries: bool, hold: u32) -> Row {
+    Row {
+        retreat: 5,
+        uses: 1,
+        cries,
+        load,
+        clusters: None,
+        power: Some(5),
+        ahead: 0,
+        lowest: 0,
+        highest: ONE,
+        hand: Hand { aims: false, hold, raise: hold, cock: None, shot: Some(0x25b), lower: Some(0x1b7), wait: 5 },
+    }
+}
+
+const DYNAMITE: Row = laid(
+    Load::Missile(Shell {
+        lower: 50,
+        size: 75,
+        sprite: 0x59,
+        faces: Faces::Fuse,
+        fuse: 5000,
+        bounce: 30,
+        friction: 0,
+        ..BOMB
+    }),
+    true,
+    0x15a,
+);
+
+const MINE: Row = laid(Load::Mine, false, 0x190);
+
 impl Weapon {
-    pub const ALL: [Weapon; 10] = [
+    pub const ALL: [Weapon; 12] = [
         Weapon::Bazooka,
         Weapon::Mortar,
         Weapon::Grenade,
@@ -396,6 +450,8 @@ impl Weapon {
         Weapon::Handgun,
         Weapon::Uzi,
         Weapon::Minigun,
+        Weapon::Dynamite,
+        Weapon::Mine,
         Weapon::NinjaRope,
     ];
 
@@ -410,6 +466,8 @@ impl Weapon {
             Weapon::Handgun => &HANDGUN,
             Weapon::Uzi => &UZI,
             Weapon::Minigun => &MINIGUN,
+            Weapon::Dynamite => &DYNAMITE,
+            Weapon::Mine => &MINE,
             Weapon::NinjaRope => &NINJA_ROPE,
         }
     }

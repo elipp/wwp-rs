@@ -73,6 +73,9 @@ fn needs_game_rounds_end() {
         let land = Land::new(&image, &theme.soil, theme.rim);
         let bottom = land.bounds().y1;
         let mut world = World::new(land, shapes.clone(), bottom, n as u32);
+        for n in 0..8 {
+            world.spawn_mine([(240 * n + 120) * ONE, 20 * ONE], 3000);
+        }
         let mut teams = vec![Vec::new(); 2];
         let mut dice = n as u32;
         let mut roll = || {
@@ -100,7 +103,7 @@ fn needs_game_rounds_end() {
                     4 => acts.push(Act::JumpUp),
                     5 => acts.push(Act::Fire),
                     6..9 => acts.push(Act::Release),
-                    n @ 9..14 => acts.push(Act::Choose(Weapon::ALL[n as usize - 9])),
+                    n @ 9..21 => acts.push(Act::Choose(Weapon::ALL[n as usize - 9])),
                     _ => {}
                 }
                 acts.push(held);

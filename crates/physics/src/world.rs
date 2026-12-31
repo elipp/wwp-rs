@@ -4,6 +4,7 @@ use land::{Land, Rect};
 
 use crate::body::{Body, Grave, Kind, POINT, Side, WATER, layer, travel};
 use crate::fixed::{ONE, div, mul, normalize, random};
+use crate::mine::Bag;
 use crate::missile::Throw;
 use crate::shape::{MISSILE, Shape};
 use crate::weapon::{LINE, Line, Weapon};
@@ -43,6 +44,8 @@ pub enum Event {
     Shot { weapon: Weapon, from: [i32; 2], facing: i32, impact: Option<Impact> },
     /// The water took it.
     Flood(Rect),
+    /// A mine that went out instead of off.
+    Dud([i32; 2]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +106,10 @@ pub struct World {
     pub fall_damage: i32,
     /// Ignores `Row::power`: all weapons charge. Not in the game.
     pub charge_all: bool,
+    /// Some of the map's mines are; the scheme's.
+    pub duds: bool,
+    /// game + 0x121c.
+    pub(crate) dud_bag: Bag,
     /// The ninja rope's; the scheme's.
     pub(crate) line: Line,
     /// 0: all is at rest. +0x5e8.
@@ -134,6 +141,8 @@ impl World {
             top: TOP,
             fall_damage: FALL_DAMAGE,
             charge_all: false,
+            duds: true,
+            dud_bag: Bag::duds(),
             line: LINE,
             busy: 0,
             shot: false,
@@ -269,8 +278,10 @@ impl World {
         // Clusters come at the end and are updated in the same tick (0x447ae0).
         let mut i = 0;
         while i < self.bodies.len() {
-            if let Kind::Missile(_) = self.bodies[i].kind {
-                self.update_missile(i);
+            match self.bodies[i].kind {
+                Kind::Missile(_) => self.update_missile(i),
+                Kind::Mine(_) => self.update_mine(i),
+                _ => {}
             }
             i += 1;
         }

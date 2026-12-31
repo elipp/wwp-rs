@@ -5,6 +5,7 @@ pub mod anim;
 pub mod body;
 pub mod fixed;
 mod gun;
+pub mod mine;
 pub mod missile;
 pub mod rope;
 pub mod shape;

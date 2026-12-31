@@ -1,6 +1,7 @@
 //! `GameCollisionTask` (0x40b930) and what a step does to one body alone. Ropes: `rope`.
 
 use crate::fixed::{ONE, div, mul};
+use crate::mine::Mine;
 use crate::missile::Missile;
 use crate::rope::Rope;
 use crate::worm::Worm;
@@ -13,6 +14,7 @@ pub mod layer {
     pub const JUMPER: u32 = 4;
     /// On a rope, or just off it.
     pub const ROPED: u32 = 5;
+    pub const MINE: u32 = 8;
     pub const GRAVE: u32 = 0xb;
     pub const MISSILE: u32 = 0xd;
 }
@@ -32,6 +34,7 @@ pub const FRICTION: i32 = 96 * ONE / 100;
 pub enum Kind {
     Plain,
     Missile(Missile),
+    Mine(Mine),
     Worm(Worm),
     Grave(Grave),
 }

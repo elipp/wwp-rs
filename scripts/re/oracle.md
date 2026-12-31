@@ -13,7 +13,7 @@ Addresses are `w2.exe`. Its output `crates/physics/tests/data/missiles.txt` is c
 - After a change of the generator or a new weapon: write the committed file again.
 
 ## State (2026-12-31)
-Weapons: bazooka, mortar, grenade, cluster bomb, banana bomb. Seeds 1 (100 and 200 flights), 2..9 (250 each): no mismatch; ~900 scatters,
+Weapons: bazooka, mortar, grenade, cluster bomb, banana bomb, dynamite. Seeds 1 (100 and 200 flights), 2..9 (250 each): no mismatch; ~900 scatters,
 ~5900 bursts by touch, ~5300 bounces, 70 skips off water.
 Checked: shots (129 aims, mortar 127, both ways: start, speed, and what the table gives: fuse, bounce, friction, wind, collides), flights over
 random land with wind and water, clusters too (position, speed, angle of all missiles and logic seed every 10th tick and after each explosion;
@@ -21,6 +21,9 @@ tick, place, size of all explosions; tick and seed of the end). Craters count: c
 Not checked: hitting worms or other bodies, being pushed by explosions, what a blast does to bodies, strength and damage limit (in the file, not
 compared), the mortar's highest aim (0xfc00) and fixed power (row +0x3c; `shots` runs with `charge_all`, as the file has it at many powers).
 Found with it, both logic randoms the port did not take (0x412c50 row +0xb8, a hit on the floor; 0x413d10 row +0x40, the fuse passing 800 ms).
+
+Mines (`oracle.py mines COUNT SEED`, `mines.txt`, `MINES`, test in `mine.rs`): constructor, falling, arming, waking, duds, being pushed by blasts, water.
+Seeds 1 (100), 2..4 (200 each): no mismatch, ~125 duds. Not checked: hitting worms, a full map (24).
 
 ## How the original is run
 - Image at 0x400000, stack, heap; page 0 is mapped because fs:[0] (exception list) lands there. FPU control word 0x27f. Imports are not

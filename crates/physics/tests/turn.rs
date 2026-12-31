@@ -836,3 +836,107 @@ fn soak_on_ropes() {
         }
     });
 }
+
+/// Told to lay `weapon` where it stands; ticks until it is out.
+fn lay(game: &mut Game, weapon: Weapon) -> u32 {
+    let id = begin(game);
+    act(game, Act::Choose(weapon));
+    for _ in 0..30 {
+        game.tick(&[]);
+    }
+    act(game, Act::Fire);
+    let last = game.world.bodies().last().unwrap().id;
+    until(game, 5, |g| g.world.bodies().last().unwrap().id > last);
+    id
+}
+
+fn mines(game: &Game) -> Vec<&Body> {
+    game.world.bodies().iter().filter(|b| matches!(b.kind, Kind::Mine(_))).collect()
+}
+
+/// It falls just ahead, the retreat is 5 s, the turn ends with the burst.
+#[test]
+fn dynamite_leaves_time_to_run() {
+    let mut game = game(&[&[600], &[1500]]);
+    let id = lay(&mut game, Weapon::Dynamite);
+    let ahead = |g: &Game| {
+        let missile = g.world.bodies().iter().find(|b| matches!(b.kind, Kind::Missile(_)));
+        missile.map(|m| (m.at[0] - body(g, id).unwrap().at[0]) >> 16)
+    };
+    until(&mut game, 30, |g| g.retreat() > 0);
+    assert_eq!(game.retreat(), 5000);
+    for _ in 0..50 {
+        game.tick(&[]);
+    }
+    assert!((1..20).contains(&ahead(&game).unwrap()), "{:?}", ahead(&game));
+    act(&mut game, Act::Place([300 * ONE, 590 * ONE]));
+    until(&mut game, 300, |g| g.active().is_none());
+    assert_eq!((ahead(&game), worm(&game, id).health), (None, HEALTH));
+    begin(&mut game);
+}
+
+/// Arms in 4 s, then goes off 3 s after a worm came near; the next turn does not wait for that.
+#[test]
+fn a_mine_waits_for_a_worm() {
+    let mut game = game(&[&[600], &[1500]]);
+    let id = lay(&mut game, Weapon::Mine);
+    for _ in 0..100 {
+        act(&mut game, Act::Left);
+    }
+    until(&mut game, 400, |g| g.active().is_none());
+    let next = begin(&mut game);
+    assert!(next != id && mines(&game).len() == 1);
+    let [x, y] = mines(&game)[0].at;
+    assert!((600..620).contains(&(x >> 16)));
+    let lit = |g: &Game| mines(g).iter().any(|b| matches!(&b.kind, Kind::Mine(m) if m.lit));
+    for _ in 0..200 {
+        game.tick(&[]);
+        assert!(!lit(&game));
+    }
+    game.tick(&[Input::Worm { id: next, act: Act::Place([x + 40 * ONE, y - 20 * ONE]) }]);
+    until(&mut game, 60, lit);
+    let ticks = until(&mut game, 200, |g| mines(g).is_empty());
+    assert_eq!(ticks, 150);
+    assert!(worm(&game, next).health < HEALTH);
+}
+
+/// Laid from a jump it goes on up with the worm.
+#[test]
+fn laid_in_a_jump() {
+    for weapon in [Weapon::Dynamite, Weapon::Mine] {
+        let mut game = game(&[&[600], &[1500]]);
+        let id = begin(&mut game);
+        act(&mut game, Act::Choose(weapon));
+        act(&mut game, Act::JumpUp);
+        until(&mut game, 40, |g| worm(g, id).state == State::Jumping);
+        for _ in 0..5 {
+            game.tick(&[]);
+        }
+        let count = game.world.bodies().len();
+        // The second one is one too many.
+        game.tick(&[Input::Worm { id, act: Act::Fire }, Input::Worm { id, act: Act::Fire }]);
+        assert_eq!(game.world.bodies().len(), count + 1);
+        let laid = game.world.bodies().last().unwrap();
+        assert!(laid.speed[1] < -3 * ONE, "{:?}", laid.speed);
+        assert_eq!(worm(&game, id).state, State::Jumping);
+        until(&mut game, 100, |g| g.retreat() > 0);
+        act(&mut game, Act::Fire);
+        assert_eq!(game.world.bodies().len(), count + 1);
+    }
+}
+
+/// Up and down do nothing to it, it is put away as it came.
+#[test]
+fn what_is_laid_is_not_aimed() {
+    let mut game = game(&[&[600], &[1500]]);
+    let id = begin(&mut game);
+    act(&mut game, Act::Choose(Weapon::Dynamite));
+    let aim = worm(&game, id).aim;
+    for _ in 0..30 {
+        act(&mut game, Act::Up);
+    }
+    assert_eq!((worm(&game, id).aim, worm(&game, id).anim.id, worm(&game, id).state), (aim, 0x15a, State::Aiming));
+    until(&mut game, 3000, |g| g.active().is_none());
+    assert_eq!(worm(&game, id).anim.id, 0x55a);
+    until(&mut game, 25, |g| worm(g, id).anim.id == 0xc4);
+}

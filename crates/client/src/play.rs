@@ -12,12 +12,12 @@ use loader::anim::{Anim, Cel};
 use loader::archive::Archive;
 use loader::bank::Bank;
 use loader::font::Font;
-use loader::img;
+use loader::img::{self, Img};
 use loader::pixels::Palette;
 use land::Land;
 use physics::anim::{INFOS, REVERSED};
 use physics::body::{Body, Kind};
-use physics::fixed::{ONE, cos, mul, sin};
+use physics::fixed::{ONE, cos, div, mul, sin};
 use physics::missile::Throw;
 use physics::shape::{self, Shape};
 use physics::turn::{Game, Scheme};
@@ -26,6 +26,7 @@ use physics::world::{Event, GRAVITY, Impact, Input, World as Physics};
 use physics::worm::{Act, HEALTH, State, Worm};
 
 use crate::land_view::{Controls, Shown};
+use crate::weapon_box::{self, Grow};
 use crate::{hud, rope, view, water};
 
 /// Indices in `mainspr.bnk`: the engine's ids less 2.
@@ -34,6 +35,10 @@ const POW: usize = 0x25e;
 const BLAST: usize = 0x262;
 const FLASH: usize = 0x266;
 const SMOKE: usize = 0x26b;
+/// Of a dud.
+const FIZZLE: usize = 0x271;
+/// Dark, and blinking.
+const MINES: [usize; 2] = [0x32, 0x2b];
 /// Where bullets hit: the shotgun's, the others'.
 const HITS: [usize; 2] = [0x7d, 0x7b];
 /// Of the shotgun, the others.
@@ -60,6 +65,7 @@ const SUNK_MORTAR: usize = 31;
 const SUNK_CLUSTER_BOMB: usize = 32;
 const SUNK_CLUSTER: usize = 33;
 const SUNK_BANANA: usize = 50;
+const SUNK_DYNAMITE: usize = 62;
 const SUNK_GRAVE: usize = 5;
 const GRAVES: usize = 6;
 /// Of the power, a tick.
@@ -80,11 +86,12 @@ pub const COLORS: [[u8; 4]; TEAMS] = [[255, 64, 64, 255], [96, 128, 255, 255]];
 /// As in `Play::held`.
 const ARROWS: [KeyCode; 4] = [KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::ArrowUp, KeyCode::ArrowDown];
 /// Pressed again: the next one.
-const WEAPONS: [(KeyCode, &[Weapon]); 4] = [
+const WEAPONS: [(KeyCode, &[Weapon]); 5] = [
     (KeyCode::F1, &[Weapon::Bazooka, Weapon::Mortar]),
     (KeyCode::F2, &[Weapon::Grenade, Weapon::ClusterBomb, Weapon::BananaBomb]),
     (KeyCode::F3, &[Weapon::Shotgun, Weapon::Handgun, Weapon::Uzi, Weapon::Minigun]),
     (KeyCode::F4, &[Weapon::NinjaRope]),
+    (KeyCode::F5, &[Weapon::Dynamite, Weapon::Mine]),
 ];
 const FUSES: [KeyCode; 5] = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5];
 const WHITE: [u8; 4] = [255; 4];
@@ -94,10 +101,10 @@ const WORMS: i32 = 8;
 /// Dots at full power.
 const DOTS: i32 = 16;
 /// Ids of three sprites: level, uphill, downhill. 0x416090.
-const LEANING: [u32; 37] = [
+const LEANING: [u32; 39] = [
     0x94, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x148, 0x14b, 0x1b7, 0x1c0, 0x1f4, 0x1f7, 0x200,
     0x203, 0x20d, 0x219, 0x22b, 0x22e, 0x231, 0x23a, 0x23d, 0x240, 0x243, 0x246, 0x249, 0x24c, 0x24f, 0x252, 0x25b,
-    0x1ee, 0x1f1, 0x225, 0x228,
+    0x1ee, 0x1f1, 0x225, 0x228, 0x15a, 0x190,
 ];
 const WALK: u32 = 0x94;
 const FLY: u32 = 0xa0;
@@ -116,6 +123,7 @@ pub struct Files {
     teams: [Font; TEAMS],
     pub hud: hud::Files,
     pub waves: water::Files,
+    icons: Img,
 }
 
 pub fn load() -> io::Result<Files> {
@@ -131,8 +139,9 @@ pub fn load() -> io::Result<Files> {
         teams: [font("stdred1.fnt")?, font("stdblu1.fnt")?],
         hud: hud::load(&gfx)?,
         waves: water::load(&water)?,
+        icons: img::parse(gfx.get("iconhi.img")?)?,
     };
-    if files.main.anims.len() <= POWER || files.water.anims.len() <= SUNK_BANANA {
+    if files.main.anims.len() <= POWER || files.water.anims.len() <= SUNK_DYNAMITE || files.icons.pixels.height < Weapon::NinjaRope as usize * weapon_box::ICON {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "sprites are missing"));
     }
     Ok(files)
@@ -179,6 +188,9 @@ pub struct Art {
     pub shapes: Vec<Shape>,
     /// In flight, in water; by `Shell::sprite`.
     missiles: HashMap<usize, [Reel; 2]>,
+    /// As `MINES`; also in water.
+    mines: [Reel; 2],
+    fizzle: Reel,
     /// By team.
     pointers: Vec<Reel>,
     white: Font,
@@ -240,6 +252,10 @@ pub struct Play {
 }
 
 impl Play {
+    pub fn grown(&self, worm: u32) -> Option<&Grow> {
+        self.gauges.get(&worm).map(|g| &g.grow)
+    }
+
     /// World; the original does not draw between ticks. And its angle.
     pub fn place(&self, body: &Body, part: f32) -> (Vec2, i32) {
         let (from, angle) =
@@ -256,6 +272,7 @@ struct Gauge {
     sight: i32,
     /// +0x284.
     aim: i32,
+    grow: Grow,
 }
 
 impl Gauge {
@@ -268,17 +285,28 @@ impl Gauge {
         }
         self.sight = if aims(worm) { mul(0xcccc, self.sight) + 0x3333 } else { 0 };
         self.aim = mul(0xcccc, self.aim) + mul(0x3333, worm.aim);
+        self.grow.follow(worm);
     }
 }
 
 /// The crosshair is up.
 fn aims(worm: &Worm) -> bool {
-    matches!(worm.state, State::Aiming | State::Charging | State::Firing | State::Thrown | State::Done)
+    worm.weapon.row().aims()
+        && matches!(worm.state, State::Aiming | State::Charging | State::Firing | State::Thrown | State::Done)
 }
 
 /// A round on a new map, worms of the teams in turn: not the game's places.
 pub fn game(mut world: Physics, shapes: &[Shape]) -> Game {
     let width = world.land.bounds().x1;
+    let scheme = Scheme::default();
+    // Before the teams, as their tasks are; halfway between two worms.
+    for n in 0..scheme.mines {
+        let middle = width * (2 * n + 1) / (2 * scheme.mines);
+        let mut columns = (0..width).step_by(4).flat_map(|d| [middle + d, middle - d]);
+        if let Some((x, y)) = columns.find_map(|x| Some((x, ground(&world.land, &shapes[shape::MISSILE], x, world.water)?))) {
+            world.spawn_mine([x * ONE, y * ONE], scheme.mine_fuse * 1000);
+        }
+    }
     let mut teams = vec![Vec::new(); TEAMS];
     for n in 0..WORMS {
         let middle = width * (2 * n + 1) / (2 * WORMS);
@@ -290,7 +318,7 @@ pub fn game(mut world: Physics, shapes: &[Shape]) -> Game {
         });
         teams[n as usize % TEAMS].extend(id);
     }
-    Game::new(world, Scheme::default(), &teams)
+    Game::new(world, scheme, &teams)
 }
 
 /// What the camera follows, world.
@@ -310,6 +338,7 @@ pub fn focus(game: &Game) -> Option<Vec2> {
         .iter()
         .find(dying)
         .or(active.filter(|b| b.moving()))
+        .or_else(|| bodies.iter().find(|b| matches!(&b.kind, Kind::Mine(m) if m.lit)))
         .or_else(|| bodies.iter().find(|b| b.moving()))
         .or(active)?;
     Some(world_at(body.at))
@@ -416,9 +445,9 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
     let files = Mutex::new(Some(files));
     move |app| {
         let files = files.lock().unwrap().take().expect("the plugin is built once");
-        let Files { shapes, main, water, fonts, teams, hud, waves } = files;
+        let Files { shapes, main, water, fonts, teams, hud, waves, icons } = files;
         let files = Banks { shapes, main, water, fonts, teams };
-        app.add_plugins((hud::plugin(hud), water::plugin(waves), rope::plugin));
+        app.add_plugins((hud::plugin(hud), water::plugin(waves), rope::plugin, weapon_box::plugin(icons)));
         app.insert_resource(Time::<Fixed>::from_hz(50.0))
             .insert_resource(Arm { weapon: Weapon::Bazooka, fuse: 3, bounce: 30 })
             .init_resource::<Dice>()
@@ -472,8 +501,11 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         (0x40, SUNK_MORTAR),
         (0x41, SUNK_CLUSTER_BOMB),
         (0x42, SUNK_CLUSTER),
+        (0x59, SUNK_DYNAMITE),
     ]
     .map(|(sprite, sunk)| (sprite, [Reel::new(&files.main, sprite - 2, images), Reel::new(&files.water, sunk, images)]));
+    let mines = MINES.map(|i| Reel::new(&files.main, i, images));
+    let fizzle = Reel::new(&files.main, FIZZLE, images);
     let trail = Reel::new(&files.main, TRAIL, images);
     let [white, red] = &files.fonts;
     let labels = [(white, WHITE), (red, WHITE), (red, RED)]
@@ -506,6 +538,8 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     Art {
         shapes: files.shapes.clone(),
         missiles: missiles.into(),
+        mines,
+        fizzle,
         pointers,
         white: white.clone(),
         trail,
@@ -705,7 +739,7 @@ fn tick(mut arm: ResMut<Arm>, mut shown: ResMut<Shown>, mut play: ResMut<Play>, 
     }
     for body in shown.game.world.bodies() {
         if let Some(worm) = body.worm() {
-            let new = Gauge { health: worm.shown * ONE, sight: 0, aim: worm.aim };
+            let new = Gauge { health: worm.shown * ONE, sight: 0, aim: worm.aim, grow: Grow::new(worm) };
             play.gauges.entry(body.id).or_insert(new).follow(worm);
         }
     }
@@ -765,6 +799,14 @@ pub fn happen(
                 }
                 effects
             }
+            // 0x410600.
+            Event::Dud(at) => (0..10)
+                .map(|_| Effect {
+                    speed: Vec2::new(dice.jitter(), dice.jitter()),
+                    kind: Kinds::Smoke,
+                    ..still(&art.fizzle, pixels(at), 0x20c + dice.roll() / 200)
+                })
+                .collect(),
             Event::Flood(rows) => {
                 shown.dirty.push(rows);
                 continue;
@@ -946,6 +988,7 @@ pub fn sync(
                 let frame = match missile.shell().faces {
                     _ if body.in_water => sunk.at(0),
                     Faces::Angle => flying.at(angle),
+                    Faces::Fuse => flying.at((ONE - div(missile.fuse, missile.shell().fuse)).clamp(0, 0xffff)),
                     // 0: up, clockwise. 0x411510.
                     Faces::Flight => {
                         let [vx, vy] = body.speed.map(|v| v as f32);
@@ -953,6 +996,11 @@ pub fn sync(
                     }
                 };
                 (frame, false, None)
+            }
+            // 0x410380.
+            Kind::Mine(mine) => {
+                let blinks = mine.lit && mine.fuse * 4 / 1000 & 1 != 0;
+                (art.mines[blinks as usize].at(if body.in_water { 0 } else { angle }), false, None)
             }
             Kind::Plain => (None, false, None),
         };
@@ -1131,6 +1179,9 @@ mod tests {
     use physics::turn::Message;
 
     use super::*;
+
+    /// Worms and mines.
+    const BODIES: usize = WORMS as usize + 4;
 
     fn count<C: Component>(app: &mut App) -> usize {
         app.world_mut().query::<&C>().iter(app.world()).count()
@@ -1419,6 +1470,75 @@ mod tests {
         assert_eq!((casings(app), missiles(app)), (0, 0));
     }
 
+    /// F5's row: no crosshair and nothing thrown by a drag; the stick burns down, the mine blinks, a dud smokes.
+    #[test]
+    fn needs_game_dynamite_and_mines_are_shown() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        while game(app).active().is_none() {
+            app.update();
+        }
+        let sight = |app: &mut App| {
+            let mut query = app.world_mut().query::<(&Hud, &Visibility)>();
+            query.iter(app.world()).any(|(h, v)| matches!(h, Hud::Sight) && *v != Visibility::Hidden)
+        };
+        let images = |app: &mut App, what: fn(&Kind) -> bool| {
+            let id = physics(app).bodies().iter().rfind(|b| what(&b.kind)).map(|b| b.id)?;
+            let mut query = app.world_mut().query::<(&Looks, &Sprite)>();
+            query.iter(app.world()).find(|(l, _)| l.body == id).map(|(_, s)| s.image.id())
+        };
+        for weapon in [Weapon::Dynamite, Weapon::Mine, Weapon::Dynamite] {
+            key(app, window, KeyCode::F5);
+            updates(app, 25);
+            assert_eq!((selected(app).worm().unwrap().weapon, state(app), sight(app)), (weapon, State::Aiming, false));
+        }
+        key(app, window, KeyCode::Space);
+        updates(app, 5);
+        assert_eq!(missiles(app), 1);
+        let mut seen = std::collections::HashSet::new();
+        while missiles(app) == 1 {
+            seen.extend(images(app, |k| matches!(k, Kind::Missile(_))));
+            app.update();
+            assert_synced(app);
+        }
+        assert!(seen.len() > 100, "{}", seen.len());
+
+        // Beside one of the map's; whether it goes off or out is the seed's.
+        let last = |app: &App| {
+            let mine = physics(app).bodies().iter().rfind(|b| matches!(b.kind, Kind::Mine(_)))?;
+            let Kind::Mine(m) = &mine.kind else { unreachable!() };
+            Some((mine.at, m.lit, m.dud))
+        };
+        let before = selected_when_begun(app);
+        let (at, lit, _) = last(app).unwrap();
+        assert!(!lit);
+        let act = Act::Place([at[0], at[1] - 30 * ONE]);
+        app.world_mut().resource_mut::<Play>().inputs.push(Input::Worm { id: before, act });
+        updates(app, 30);
+        assert!(last(app).unwrap().1);
+        let mut looks = std::collections::HashSet::new();
+        let at = last(app).unwrap().0;
+        while last(app).is_some_and(|l| l.0 == at && l.1) {
+            looks.extend(images(app, |k| matches!(k, Kind::Mine(_))));
+            app.update();
+            assert_synced(app);
+        }
+        assert_eq!(looks.len(), 2);
+
+        app.world_mut().resource_mut::<Play>().events.push(Event::Dud(at));
+        let count = count::<Effect>(app);
+        app.update();
+        assert_eq!(self::count::<Effect>(app), count + 10);
+    }
+
+    /// Waits for a turn; its worm.
+    fn selected_when_begun(app: &mut App) -> u32 {
+        while game(app).active().is_none() {
+            app.update();
+        }
+        selected(app).id
+    }
+
     /// F4: shot up in a cave, held, reeled, let go; the line and hook are there just then.
     #[test]
     fn needs_game_the_rope_is_shown() {
@@ -1477,13 +1597,31 @@ mod tests {
         assert!(shown(app) && length(app) < before - 8.0, "{before} {}", length(app));
         let text = app.world_mut().query::<&hud::Line>().single(app.world()).unwrap().text().map(String::from);
         assert_eq!(text.as_deref(), Some("3 Shots Remaining"));
+        // Boxed: grown by now; anew for another weapon, ahead of the worm.
+        let boxed = |app: &mut App| {
+            let at = world_at(selected(app).at);
+            let mut query = app.world_mut().query_filtered::<(&Transform, &Visibility), With<weapon_box::WeaponBox>>();
+            let (transform, visibility) = query.single(app.world()).unwrap();
+            (*visibility != Visibility::Hidden).then(|| (transform.scale.x, transform.translation.truncate() - at))
+        };
+        updates(app, 10);
+        assert_eq!(boxed(app).map(|b| b.0), Some(30.0));
+        key(app, window, KeyCode::F5);
+        updates(app, 3);
+        assert_eq!((state(app), selected(app).worm().unwrap().weapon), (State::Hanging, Weapon::Dynamite));
+        assert!(boxed(app).is_some_and(|b| b.0 < 20.0), "{:?}", boxed(app));
+        updates(app, 15);
+        let (size, by) = boxed(app).unwrap();
+        assert!(size == 30.0 && by.distance(Vec2::new(20.0 * selected(app).worm().unwrap().facing as f32, 28.0)) < 20.0, "{by}");
+        key(app, window, KeyCode::F4);
+        updates(app, 2);
         // Swapped on the rope: Enter fires (the rope: nothing), Space lets go, then shoots again.
         key(app, window, KeyCode::Enter);
         app.update();
         assert_eq!(state(app), State::Hanging);
         key(app, window, KeyCode::Space);
         app.update();
-        assert_eq!((state(app), shown(app)), (State::LetGo, false));
+        assert_eq!((state(app), shown(app), boxed(app)), (State::LetGo, false, None));
         key(app, window, KeyCode::Space);
         app.update();
         for _ in 0..30 {
@@ -1541,7 +1679,7 @@ mod tests {
     fn needs_game_worms_do_as_told() {
         let Some((mut app, window)) = app() else { return };
         let app = &mut app;
-        assert_eq!(physics(app).bodies().len(), WORMS as usize);
+        assert_eq!(physics(app).bodies().len(), BODIES);
         assert_synced(app);
 
         let from = selected(app).at[0];
@@ -1588,7 +1726,7 @@ mod tests {
         // In flight.
         key(app, window, KeyCode::KeyN);
         updates(app, 2);
-        assert_eq!((missiles(app), physics(app).bodies().len()), (0, WORMS as usize));
+        assert_eq!((missiles(app), physics(app).bodies().len()), (0, BODIES));
         assert_synced(app);
     }
 
@@ -1643,7 +1781,7 @@ mod tests {
         }
         key(app, window, KeyCode::KeyR);
         app.update();
-        assert!(!game(app).ended() && physics(app).bodies().len() == WORMS as usize);
+        assert!(!game(app).ended() && physics(app).bodies().len() == BODIES);
         assert_synced(app);
     }
 
@@ -1653,8 +1791,8 @@ mod tests {
         let Some((mut app, window)) = app() else { return };
         for map in 0..62 {
             let bodies = physics(&app).bodies();
-            assert_eq!(bodies.len(), WORMS as usize, "{map}");
-            assert!(bodies.iter().all(|b| b.worm().unwrap().state != State::Falling), "{map}");
+            assert_eq!(bodies.len(), BODIES, "{map}");
+            assert!(bodies.iter().filter_map(Body::worm).all(|w| w.state != State::Falling), "{map}");
             key(&mut app, window, KeyCode::KeyN);
             app.update();
         }

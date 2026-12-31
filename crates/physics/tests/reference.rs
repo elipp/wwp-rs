@@ -43,6 +43,7 @@ fn weapon(name: &str) -> Weapon {
         "grenade" => Weapon::Grenade,
         "cluster" => Weapon::ClusterBomb,
         "banana" => Weapon::BananaBomb,
+        "dynamite" => Weapon::Dynamite,
         _ => panic!("{name}"),
     }
 }
@@ -78,7 +79,9 @@ fn shots() {
         for _ in 1..*ticks {
             act(&[]);
         }
-        act(&[Act::Release]);
+        if weapon.row().aims() {
+            act(&[Act::Release]);
+        }
         act(&[]);
         let from = world.bodies()[0].at;
         let body = missiles(&world).next().unwrap_or_else(|| panic!("{line}"));

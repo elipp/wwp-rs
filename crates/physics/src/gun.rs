@@ -1,5 +1,6 @@
 //! Bullets: no bodies, they hit at once. 0x41f410.
 
+use crate::body::layer;
 use crate::fixed::{ONE, cos, mul, sin};
 use crate::weapon::{Gun, Hit};
 use crate::world::{Event, Impact, World};
@@ -57,7 +58,7 @@ impl World {
                 let [dx, dy] = [0, 1].map(|k| b.at[k].wrapping_sub(pixel[k] << 16));
                 let along = mul(dx, ux) + mul(dy, uy);
                 let beside = mul(dy, ux) - mul(dx, uy);
-                let wide = if b.layer == 8 { WIDE / 2 } else { WIDE };
+                let wide = if b.layer == layer::MINE { WIDE / 2 } else { WIDE };
                 (along > NEAR && along >> 16 < RANGE && beside.abs() < wide).then_some(along >> 16)
             })
             .min();

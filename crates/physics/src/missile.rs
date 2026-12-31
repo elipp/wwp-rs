@@ -7,7 +7,7 @@ use crate::weapon::{Clusters, Shell, Weapon};
 use crate::world::World;
 
 /// Of a throw at full power, a tick.
-const SPEED: i32 = 24;
+pub(crate) const SPEED: i32 = 24;
 /// Pixels; outside it explodes.
 const RANGE: std::ops::RangeInclusive<i32> = -4000 * ONE..=5920 * ONE;
 pub const TICK_MS: i32 = 20;

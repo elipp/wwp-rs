@@ -1,13 +1,13 @@
 //! `Task_Worm` (0x4191a0, update 0x41a3f0). Offsets are the original's. No tools but the rope (`rope`).
 //! Not all logic randoms are taken: idle fidgets (0x417500) and blood (0x415d30) are missing.
 
-use crate::anim::Queue;
+use crate::anim::{Queue, REVERSED};
 use crate::body::{Body, Kind, Side, WATER, layer};
 use crate::fixed::{ONE, cos, div, mul, sin};
-use crate::missile::{TICK_MS, thrown};
+use crate::missile::{SPEED, TICK_MS, thrown};
 use crate::rope::Hook;
 use crate::shape;
-use crate::weapon::Weapon;
+use crate::weapon::{Load, Weapon};
 use crate::world::{Climb, Other, World};
 
 /// Layers 1, 2, 6, 7, 8, 9, 15 and water.
@@ -33,6 +33,8 @@ const CHARGE: i32 = 0x369;
 /// Updates: the shotgun's cocking, and from then to the shot. 0x420c60, 0x4229d0.
 const COCK: i32 = 20;
 const COCKED: i32 = 25;
+/// Of what is put down, fixed. 0x41e6b0.
+const AHEAD: i32 = 0xcccc;
 /// Ticks it stands still before it raises the weapon.
 const IDLE: i32 = 24;
 /// Of a floating damage number, a tick.
@@ -245,6 +247,11 @@ impl Worm {
         self.sets() && self.used == 0 && !self.hook.flying
     }
 
+    /// In a box beside it: on the rope, any, while it can be used. 0x415330.
+    pub fn shows_weapon(&self) -> bool {
+        self.armed && self.state == State::Hanging
+    }
+
     /// At its aim, which the rope has a lowest one for. 0x41dbe0, 0x423100.
     fn shoot_rope(&mut self, shots: i32) {
         self.aim = self.aim.max(self.weapon.row().lowest);
@@ -299,11 +306,15 @@ impl Worm {
         if from != State::Done {
             let hand = &self.weapon.row().hand;
             self.anim.clear();
-            if from == State::Standing {
+            if from == State::Standing && hand.aims {
                 self.aim = self.aim.max(self.weapon.row().lowest);
                 self.anim.push(hand.raise);
             }
-            self.anim.push_at(hand.hold, 0x8000);
+            if hand.aims {
+                self.anim.push_at(hand.hold, 0x8000);
+            } else {
+                self.anim.push(hand.hold);
+            }
         }
     }
 
@@ -474,6 +485,12 @@ impl World {
             State::Standing => {
                 worm.worst = [0, 0];
                 worm.fall_damage = 0;
+                // 0x41cc50, the table 0x925488.
+                let id = worm.anim.id;
+                if Weapon::ALL.iter().map(|w| &w.row().hand).any(|h| !h.aims && h.hold == id) {
+                    worm.anim.clear();
+                    worm.anim.push(id | REVERSED);
+                }
             }
             State::Walking => worm.anim.push(anim::WALK),
             State::Aiming => worm.raise(from),
@@ -492,7 +509,8 @@ impl World {
                 worm.pause = row.gun().map_or(0, |g| g.pause);
                 let hold = row.hand.hold;
                 if worm.anim.id == hold {
-                    worm.anim.set_phase(worm.aim);
+                    // Also if it plays by itself.
+                    worm.anim.phase = worm.aim;
                 } else {
                     worm.anim.clear();
                     worm.anim.push_at(hold, worm.aim);
@@ -507,6 +525,12 @@ impl World {
                 let hand = &worm.weapon.row().hand;
                 worm.countdown = hand.wait;
                 if let Some(shot) = hand.shot {
+                    let phase = if hand.aims {
+                        phase
+                    } else {
+                        worm.anim.clear();
+                        0x8000
+                    };
                     worm.anim.push_at(shot, phase);
                 }
             }
@@ -646,7 +670,16 @@ impl World {
             // 0x423320.
             Act::Fire => {
                 let rope = worm.weapon == Weapon::NinjaRope && worm.armed;
+                let laid = !worm.weapon.row().aims() && worm.armed;
                 match state {
+                    State::Hanging | State::Crouching | State::Jumping | State::Landing | State::Falling if laid => {
+                        // 0x422d20.
+                        worm.power = worm.weapon.row().power.unwrap_or(0) * ONE / 100;
+                        worm.armed = false;
+                        self.fire(i);
+                        self.shot = true;
+                        return;
+                    }
                     State::Hanging => {
                         self.drop_missile(i);
                         return;
@@ -680,6 +713,11 @@ impl World {
                     worm.round = 1;
                     worm.power = 0;
                     if worm.weapon.row().gun().is_some() {
+                        self.set_state(i, State::Firing);
+                        return;
+                    }
+                    if laid {
+                        worm.power = worm.weapon.row().power.unwrap_or(0) * ONE / 100;
                         self.set_state(i, State::Firing);
                         return;
                     }
@@ -827,7 +865,7 @@ impl World {
             if state == State::Walking {
                 self.set_state(i, State::Standing);
             }
-            if (state.ready() && self.worm(i).armed) || state.acting() && state != State::Roping {
+            if (state.ready() && self.worm(i).armed) || state.acting() && state != State::Roping && self.worm(i).weapon.row().aims() {
                 self.aim(i, if up { AIM_STEP } else { -AIM_STEP });
             }
         } else if state == State::Walking {
@@ -842,6 +880,9 @@ impl World {
             self.set_state(i, State::Aiming);
         }
         let worm = self.worm(i);
+        if !worm.weapon.row().aims() {
+            return;
+        }
         worm.aim = ((worm.aim + by) & !(AIM_STEP - 1)).clamp(worm.weapon.row().lowest, worm.weapon.row().highest);
     }
 
@@ -991,6 +1032,10 @@ impl World {
 
     /// 0x4229d0.
     fn fire(&mut self, i: usize) {
+        if !self.worm(i).weapon.row().aims() {
+            self.put_down(i);
+            return;
+        }
         // For the guns' spread.
         let dice = self.random();
         if let Some(gun) = self.worm(i).weapon.row().gun() {
@@ -1006,10 +1051,32 @@ impl World {
         self.launch(missile);
     }
 
+    /// 0x421f20 with row +0x2c = 2.
+    fn put_down(&mut self, i: usize) {
+        let Body { at, speed: [_, vy], .. } = self.bodies[i];
+        let worm = self.worm(i);
+        let (row, direction) = (worm.weapon.row(), worm.direction(AHEAD));
+        let mut speed = direction.map(|d| mul(d, worm.power) * SPEED);
+        // 0x458920.
+        if matches!(worm.state, State::Jumping | State::Crouching) {
+            speed[1] += vy;
+        }
+        match row.load {
+            Load::Mine => {
+                self.lay_mine(at, speed);
+            }
+            _ => {
+                let missile = thrown(worm.weapon, at, direction, worm.power, worm.fuse, worm.bounce, Some(worm.team));
+                self.launch(Body { speed, ..missile });
+            }
+        }
+    }
+
     /// Which of three sprites; looks only.
     fn lean(&mut self, i: usize) {
         if self.worm(i).measure && !self.bodies[i].moving() {
-            let slope = self.slope(i);
+            let at = self.bodies[i].at;
+            let slope = self.slope(i, at, CLIMB);
             let worm = self.worm(i);
             if slope.is_some() {
                 worm.measure = false;
@@ -1027,17 +1094,16 @@ impl World {
         };
     }
 
-    /// Of the land below it, y down to the right. vf16, 0x40aad0.
-    fn slope(&mut self, i: usize) -> Option<i32> {
+    /// Of the land below `from`, y down to the right. vf16, 0x40aad0.
+    pub(crate) fn slope(&mut self, i: usize, from: [i32; 2], most: i32) -> Option<i32> {
         let collides = std::mem::replace(&mut self.bodies[i].collides, 1 << layer::LAND);
-        let from = self.bodies[i].at;
         let (mut sum, mut steps) = (0, 0);
-        if self.test_beside(i, [0, ONE]).is_some() {
+        if !self.free(i, [from[0], from[1] + ONE]) {
             for side in [-1, 1] {
                 let mut at = from;
                 for _ in 0..3 {
                     let y = at[1];
-                    if self.climb(i, &mut at, side * ONE, CLIMB) == Climb::Blocked {
+                    if self.climb(i, &mut at, side * ONE, most) == Climb::Blocked {
                         break;
                     }
                     sum += side * (at[1] - y);

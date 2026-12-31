@@ -10,6 +10,7 @@ mod rope;
 mod view;
 mod viewer;
 mod water;
+mod weapon_box;
 
 use std::io;
 

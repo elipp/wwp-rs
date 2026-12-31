@@ -18,7 +18,7 @@ use physics::world::World as Physics;
 
 use crate::play::{self, Art, Play};
 use crate::view::{self, rgba};
-use crate::{hud, rope, water};
+use crate::{hud, rope, water, weapon_box};
 
 const TILE: i32 = 128;
 const MAX_ZOOM: f32 = 16.0;
@@ -106,7 +106,7 @@ pub fn plugin(maps: Maps) -> impl Fn(&mut App) + Send + Sync + 'static {
                     choose,
                     show.run_if(resource_changed::<Maps>),
                     look,
-                    (play::happen, upload, play::sync, rope::draw, play::point, water::flow, hud::update, hud::line).run_if(resource_exists::<Shown>).chain(),
+                    (play::happen, upload, play::sync, rope::draw, weapon_box::draw, play::point, water::flow, hud::update, hud::line).run_if(resource_exists::<Shown>).chain(),
                     title,
                 )
                     .chain(),

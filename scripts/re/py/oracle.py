@@ -1,6 +1,7 @@
 # Runs w2.exe's own missile code in an emulator and writes reference cases for crates/physics/tests/reference.rs:
 #   env -u UV_PROJECT -u UV_PROJECT_ENVIRONMENT uv run -q --no-project --with unicorn scripts/re/py/oracle.py FLIGHTS SEED > FILE
 #   ... oracle.py bullets COUNT SEED > FILE  (for crates/physics/src/gun.rs)
+#   ... oracle.py mines COUNT SEED > FILE    (for crates/physics/src/mine.rs)
 #   ... oracle.py ropes COUNT SEED > FILE    (for crates/physics/src/rope.rs)
 # Real: weapons' table 0x461410, aim 0x41e6b0, launch 0x421f20, constructor 0x4133f0, step 0x408750 with masks, the missiles' parent
 # (Task_Filter, 0x447ae0) with update 0x413d10, clusters 0x4139d0, destructor 0x414620, craters 0x492ff0.
@@ -12,7 +13,7 @@ from unicorn.x86_const import *
 EXE = '/work/assets/game/app/w2.exe'
 HEAP, HEAP_SIZE, STACK, END = 0x10000000, 0x1000000, 0x20000000, 0x30000000
 W, H = 640, 400
-WEAPONS = {'bazooka': 1, 'mortar': 3, 'grenade': 6, 'cluster': 7, 'banana': 8}
+WEAPONS = {'bazooka': 1, 'mortar': 3, 'grenade': 6, 'cluster': 7, 'banana': 8, 'dynamite': 21}
 GUNS = {'shotgun': 11, 'handgun': 12, 'uzi': 13, 'minigun': 14}
 GRAVITY = 0x3d70
 s32 = lambda v: (v & 0xffffffff) - ((v & 0x80000000) << 1)
@@ -91,6 +92,8 @@ stub(0x4922f0, 0x10, lambda *_: 0)            # the changed part of the picture
 stub(0x491f90, 0x10, lambda *_: 0)
 stub(0x43f540, 0x14, lambda *_: 0)            # a bubble
 stub(0x413280, 0, lambda *_: 0)               # the fuse's label
+stub(0x43f200, 0x14, lambda *_: 0)            # a sound
+stub(0x43f0a0, 8, lambda *_: 0)               # a team's voice
 stub(0x417430, 0, lambda *_: 0)               # the worm's voice
 stub(0x420120, 8, lambda _, a: launches.append(get(a[1], 11)))
 
@@ -120,6 +123,8 @@ def table():
     mu.mem_write(scheme + 0x7b, bytes([10, 1, 1, 0, 5, 50, 5, 6, 10]))
     mu.mem_write(scheme + 0x84, bytes([10, 1, 1, 0, 5, 100, 5, 10, 15]))
     mu.mem_write(scheme + 0x8d, bytes([10, 1, 0, 0, 5, 100, 20, 20, 25]))
+    mu.mem_write(scheme + 0xbb, bytes([10, 1, 0, 5, 75, 100, 50, 5]))
+    mu.mem_write(scheme + 0xc3, bytes([10, 1, 0, 5, 50, 100, 50, 4]))
     call(0x461410, 0, scheme)
 
 scape = 0
@@ -226,13 +231,15 @@ def shots(rng):
     worm = alloc(0x400)
     for weapon in WEAPONS:
         for facing in (-1, 1):
-            for aim in range(0, 0xfc01 if weapon == 'mortar' else 0x10001, 0x200):
+            laid = weapon == 'dynamite'
+            for aim in [0x8000] if laid else range(0, 0xfc01 if weapon == 'mortar' else 0x10001, 0x200):
                 ticks, fuse, bounce = rng.randint(1, 74), rng.randint(1, 5), rng.randint(0, 1)
                 put(worm + 0x30, game.g)
                 put(worm + 0x84, 0, 0)
                 put(worm + 0x17c, WEAPONS[weapon])
                 put(worm + 0x1b8, facing)
-                put(worm + 0x25c, ticks * 0x369, aim)
+                if laid: ticks = 1
+                put(worm + 0x25c, 0xccc if laid else ticks * 0x369, aim)
                 put(worm + 0x2a4, 1, 2)
                 put(worm + 0x2d0, fuse - 1, bounce)
                 # Launch data has it in ms, %.
@@ -380,7 +387,7 @@ def rope_state(this, a):
     states.append(a[0])
     put(this + 0xf8, a[0])
     if a[0] == 0x18: put(this + 0x78, 0xfc28 if mu.mem_read(ROPE + 0x36, 1)[0] else 0xfeb8, 0x9999, 0x3ae1)
-stub_rope = lambda: (stub(0x417bd0, 4, rope_state), stub(0x43f200, 0x14, lambda *_: 0), stub(0x43f150, 0x14, lambda *_: 0),
+stub_rope = lambda: (stub(0x417bd0, 4, rope_state), stub(0x43f150, 0x14, lambda *_: 0),
     stub(0x426910, 0xc, lambda *_: 0), stub(0x4268c0, 0xc, lambda *_: 0), stub(0x414d80, 0, lambda *_: 0), stub(0x43f1c0, 4, lambda *_: 0),
     watch(0x407bbd, 'straightens'), watch(0x407bdc, 'bends'), watch(0x407c0a, 'hits'), watch(0x417ba7, 'pushed off'),
     watch(0x408570, 'held back'), watch(0x40b243, 'reels'))
@@ -453,6 +460,85 @@ def ropes(count, seed):
         seen[end] = seen.get(end, 0) + 1
     print(seen, hits, file=sys.stderr)
 
-if sys.argv[1] == 'ropes': ropes(int(sys.argv[2]), int(sys.argv[3]))
+# Mines: constructor 0x410e50, update 0x4106b0, what wakes them 0x4104d0, duds 0x4356f0. Worms are bodies of the base class in layers
+# that do not touch it; they come near by jumps. Blasts from elsewhere by message 0x1d.
+def mine(rng, rects):
+    laid, duds, seed = rng.random() < 0.4, rng.random() < 0.8, rng.getrandbits(32)
+    x, y = rng.randint(10 << 16, W - 10 << 16), rng.randint(0, 300 << 16)
+    vx, vy = (rng.randint(-0x80000, 0x80000), rng.randint(-0x80000, 0x80000)) if laid else (0, 0)
+    fuse = 3000 if laid else rng.choice((0, 1000, 2000, 3000))
+    water = rng.choice((10000, 10000, rng.randint(150, H)))
+    game = Game(rects, water, 0, seed)
+    put(game.g + 0x600, 1)
+    mu.mem_write(game.scheme + 0x544d, bytes([duds]))
+    call(0x4356a0, game.g + 0x121c, 0, 5)
+    call(0x4356a0, game.g + 0x121c, 1, 1)
+    # Mostly more duds than one in six.
+    more, drawn = rng.choice((0, 5, 40)), rng.randint(0, 5)
+    call(0x4356a0, game.g + 0x121c, 1, more)
+    for i in range(drawn): call(0x4356f0, game.g + 0x121c, 0, HEAP + HEAP_SIZE - 16)
+    worms = []
+    for layer in (3, 4, 5):
+        worm = alloc(0x400)
+        call(0x40b930, worm, game.parent, layer, 2)
+        put(worm + 0x84, -5000 << 16, 0)
+        put(worm + 0x48, 1)
+        worms.append(worm)
+    what = alloc(44)
+    put(what, 0, 0, x, y, vx, vy)
+    if laid: kind = 0xa1dd08 + 22 * 0x1d4 + 0x38
+    else:
+        kind = alloc(36)
+        put(kind, 0x30, 0, 0x3c, fuse, 0, 100, 50)
+    m = alloc(0x198)
+    call(0x410e50, m, game.parent, kind, what, int(not laid), int(laid))
+    print('mine', int(laid), int(duds), more, drawn, x, y, vx, vy, fuse, water, seed)
+    data, end = alloc(32), 'waits'
+    for tick in range(1, 1200):
+        if rng.random() < 0.02:
+            n, far = rng.randint(0, 2), rng.choice((0, 0, 30, 30, 60, 120, 5000))
+            to = [get(m + 0x84 + 4 * k) + rng.randint(-far, far) * 65536 + rng.randint(-0x8000, 0x8000) for k in range(2)]
+            put(worms[n] + 0x84, *to)
+            print('worm', tick, n, *to)
+        blasts.clear()
+        game.step()
+        if rng.random() < 0.01:
+            size, to = rng.choice((25, 50, 75)), [get(m + 0x84 + 4 * k) + rng.randint(-60, 60) * 65536 for k in range(2)]
+            call(0x492ff0, scape, size, to[0] >> 16, to[1] >> 16)
+            put(data, 1, *to, 100, size, 0, 0)
+            call(0x4106b0, m, 0, 0x1d, 28, data)
+            print('blast', tick, size, *to)
+        game.update()
+        game.after()
+        gone = m not in game.missiles()
+        if gone:
+            print('end', tick, game.seed(), *(blasts[0] if blasts else ()))
+            end = 'burst' if blasts else 'sunk'
+            break
+        if tick % 20 == 0:
+            print('at', tick, game.seed(), *get(m + 0x84, 2), *get(m + 0x90, 2), get(m + 0x8c), get(m + 0x11c), get(m + 0x118), get(m + 0x128), get(m + 0x138))
+    return ('laid' if laid else 'of the map'), end, 'dud' if end == 'waits' and get(m + 0x138) else ''
+
+def mines(count, seed):
+    rng = random.Random(seed)
+    table()
+    landscape()
+    stub(0x406bb0, 0xc, lambda *_: 0)             # its number's picture
+    stub(0x43f750, 4, lambda *_: 0)               # a puff
+    watch(0x410812, 'duds')
+    print('# By scripts/re/py/oracle.py mines', count, seed, 'from w2.exe\'s own code.')
+    print('size', W, H)
+    seen = {}
+    for n in range(count):
+        if n % 25 == 0:
+            rects = terrain(rng)
+            print('land', *(v for r in rects for v in r))
+        end = mine(rng, rects)
+        seen[end] = seen.get(end, 0) + 1
+    print(seen, hits, file=sys.stderr)
+    print('under water:', [hex(call(0x458dc0, 0, v)) for v in (0x2d, 0x34, 0x59)], file=sys.stderr)
+
+if sys.argv[1] == 'mines': mines(int(sys.argv[2]), int(sys.argv[3]))
+elif sys.argv[1] == 'ropes': ropes(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'bullets': bullets(int(sys.argv[2]), int(sys.argv[3]))
 else: main()

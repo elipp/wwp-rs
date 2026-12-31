@@ -53,6 +53,16 @@ fn small_atan(x: i32) -> i32 {
     (mul(sum, x) as i64 * ONE as i64 / 411774) as i32
 }
 
+/// Of any ratio. 0x483ff0.
+pub(crate) fn atan(x: i32) -> i32 {
+    let angle = match x {
+        ..-0x10000 => -0x4000 - small_atan(div(ONE, x)),
+        -0x10000..=0x10000 => small_atan(x),
+        _ => 0x4000 - small_atan(div(ONE, x)),
+    };
+    angle & 0xffff
+}
+
 /// The angle of direction (x, -up). 0x484160.
 pub fn atan2(x: i32, up: i32) -> i32 {
     let angle = if x.abs() + up.abs() < 6 {

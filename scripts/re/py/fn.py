@@ -10,7 +10,7 @@ rows=lambda f:[l.rstrip('\n').split('\t') for l in open(f'{R}/local/re/{f}',enco
 F={r[0]:r for r in rows('functions.tsv')}
 S={r[0]:(r+['']*5)[:5] for r in rows('symbols.tsv')}
 A={r[1]:a for a,r in S.items() if r[1]}
-BASE={'Worm':'Body','Missile':'Body','Body':'Task','TurnGame':'Task'}
+BASE={'Worm':'Body','Missile':'Body','Mine':'Body','Body':'Task','TurnGame':'Task'}
 fields={}
 for r in rows('fields.tsv'):
     r=(r+['']*5)[:5];fields.setdefault(r[0],{})[int(r[1],16)]=(r[2],r[3])

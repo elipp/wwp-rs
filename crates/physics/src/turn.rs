@@ -36,6 +36,13 @@ pub struct Scheme {
     pub rope_retreat: i32,
     pub show_round: bool,
     pub fall_damage: bool,
+    /// On the map from the start; whoever makes the world puts them there. +0x545b. (Byte 0x16 = 5: 8 objects, each other
+    /// one an oil drum, which are not ported.)
+    pub mines: i32,
+    /// s. Byte 0x17.
+    pub mine_fuse: i32,
+    /// Some of them are. Byte 0x18.
+    pub duds: bool,
     /// The mortar's power by holding fire, too. Not in the game.
     pub charge_all: bool,
     /// May switch worms before the first action.
@@ -59,6 +66,9 @@ impl Default for Scheme {
             rope_retreat: 5,
             show_round: false,
             fall_damage: true,
+            mines: 4,
+            mine_fuse: 3,
+            duds: true,
             charge_all: false,
             select: false,
             sudden: Sudden::Weak,
@@ -237,6 +247,7 @@ impl Game {
     pub fn new(mut world: World, scheme: Scheme, teams: &[Vec<u32>]) -> Self {
         world.fall_damage = if scheme.fall_damage { FALL_DAMAGE } else { 0 };
         world.charge_all = scheme.charge_all;
+        world.duds = scheme.duds;
         for (id, worm) in world.worms_mut() {
             if let Some(team) = teams.iter().position(|t| t.contains(&id)) {
                 worm.team = team;
@@ -503,6 +514,9 @@ impl Game {
         }
         if self.active.is_some() && std::mem::take(&mut self.world.shot) {
             self.shot = true;
+            // 0x452c40.
+            let weapon = self.active.and_then(|a| self.body(a.worm)).map(|(_, w)| w.weapon);
+            self.retreat = self.retreat.max(weapon.map_or(0, |w| w.row().retreat * 1000));
         }
         // (The team's, which comes first.)
         self.pause = (self.pause - TICK_MS).max(0);
@@ -633,6 +647,7 @@ impl Game {
             }
             return;
         };
+        self.world.calm_mines();
         let total = |ally| self.teams.iter().filter(|t| t.ally == ally).map(Team::health).sum::<i32>();
         let best = (0..self.next.len()).max_by_key(|&ally| (total(ally), std::cmp::Reverse(ally)));
         let wins = |t: &Team| t.health() > 0 && (self.scheme.sudden != Sudden::End || Some(t.ally) == best);
