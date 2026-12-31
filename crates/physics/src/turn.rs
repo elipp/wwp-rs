@@ -1,0 +1,704 @@
+//! `Task_TurnGame` (0x454160, update 0x455610): whose turn it is, the clocks, and what is settled between turns.
+//! Left out: comments (0x454b50), crates, poison, the nuclear strike's looks, cheering.
+
+use std::collections::VecDeque;
+
+use crate::body::{Body, Kind};
+use crate::fixed::ONE;
+use crate::grenade::TICK_MS;
+use crate::world::{Event, Input, World};
+use crate::worm::{Act, FALL_DAMAGE, HEALTH, Worm};
+
+/// The teams' bars slide by it, a tick. 0x44b000.
+const SLIDE: i32 = 0xccc;
+/// Ticks from a turn's first action until they leave.
+const BARS: i32 = 50;
+
+/// Scheme byte 0x0f.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sudden {
+    /// The round is over instead.
+    End,
+    Nuclear,
+    /// All worms' health to 1.
+    Weak,
+    Water,
+}
+
+/// Of the bytes from 5 on; the default is `w2.exe`'s resource 195.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scheme {
+    /// s.
+    pub hot_seat: i32,
+    pub retreat: i32,
+    pub show_round: bool,
+    pub fall_damage: bool,
+    /// May switch worms before the first action.
+    pub select: bool,
+    pub sudden: Sudden,
+    /// 0..=3.
+    pub water: i32,
+    pub health: i32,
+    /// s.
+    pub turn: i32,
+    pub round: i32,
+    /// Percent.
+    pub wind: i32,
+}
+
+impl Default for Scheme {
+    fn default() -> Self {
+        Self {
+            hot_seat: 5,
+            retreat: 3,
+            show_round: false,
+            fall_damage: true,
+            select: false,
+            sudden: Sudden::Weak,
+            water: 2,
+            health: HEALTH,
+            turn: 45,
+            round: 15 * 60,
+            wind: 100,
+        }
+    }
+}
+
+/// Outlives the body. `game + 0x2254`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Record {
+    pub id: u32,
+    pub health: i32,
+    pub gone: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Team {
+    pub ally: usize,
+    pub worms: Vec<Record>,
+    /// Whose turn was the last. +0x44.
+    last: Option<usize>,
+    /// What its bar shows; runs after `health`.
+    pub shown: i32,
+}
+
+impl Team {
+    pub fn health(&self) -> i32 {
+        self.worms.iter().map(|w| w.health).sum()
+    }
+
+    /// 0x44e530.
+    fn next(&self) -> Option<usize> {
+        let n = self.worms.len();
+        let first = self.last.map_or(0, |last| last + 1);
+        (first..first + n).map(|w| w % n).find(|&w| self.worms[w].health > 0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Message {
+    Turn { team: usize, worm: u32 },
+    /// ms, percent. 0x415a60.
+    Weapon { fuse: i32, bounce: i32 },
+    SuddenDeath,
+    Won(usize),
+    Draw,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Stage {
+    #[default]
+    New,
+    In,
+    /// ms so far.
+    Up(i32),
+    Out,
+}
+
+/// The line of text: one after another. game + 0x8b34.
+#[derive(Debug, Default)]
+struct Texts {
+    queue: VecDeque<Message>,
+    stage: Stage,
+    /// Of the first, 0..=1.0.
+    phase: i32,
+}
+
+impl Texts {
+    /// 0x44b260.
+    fn push(&mut self, message: Message) {
+        if self.queue.len() < 19 {
+            self.queue.push_back(message);
+        }
+    }
+
+    /// Instead of all others: the original's text starts with `!`.
+    fn replace(&mut self, message: Message) {
+        *self = Self { queue: [message].into(), ..Self::default() };
+    }
+
+    /// 0x44b6b0.
+    fn update(&mut self) {
+        let (hold, step) = match self.queue.len() {
+            0 => return,
+            1 => (1000, 0x9998),
+            2 => (875, 0x7332),
+            _ => (750, 0xe664),
+        };
+        match &mut self.stage {
+            Stage::New => self.stage = Stage::In,
+            Stage::In => {
+                self.phase = (self.phase + step).min(ONE);
+                if self.phase == ONE {
+                    self.stage = Stage::Up(0);
+                }
+            }
+            Stage::Up(ms) => {
+                *ms += TICK_MS;
+                if *ms > hold {
+                    self.stage = Stage::Out;
+                }
+            }
+            Stage::Out => {
+                self.phase -= step;
+                if self.phase <= 0 {
+                    (self.phase, self.stage) = (0, Stage::New);
+                    self.queue.pop_front();
+                }
+            }
+        }
+    }
+}
+
+/// +0x120, +0x124.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Active {
+    pub team: usize,
+    pub worm: u32,
+}
+
+pub struct Game {
+    pub world: World,
+    pub scheme: Scheme,
+    pub teams: Vec<Team>,
+    active: Option<Active>,
+    /// ms. +0x184, +0x17c, +0x174, +0x170.
+    clock: i32,
+    round: i32,
+    retreat: i32,
+    retreat_left: i32,
+    /// The hot-seat pause. ms.
+    pause: i32,
+    acted: bool,
+    /// +0x16c.
+    shot: bool,
+    /// Only the team's missiles are waited for. +0x168.
+    retreated: bool,
+    /// +0x148.
+    paused: bool,
+    /// +0x144.
+    turn_over: bool,
+    /// Turns until it begins; 0: not known. +0x14c.
+    sudden_in: i32,
+    /// +0x150.
+    sudden: bool,
+    /// +0x154.
+    water_due: bool,
+    /// +0x134.
+    begun: bool,
+    /// Whose turn it is: the alliance's (+0xe0), and in each its team's (+0xe4).
+    ally: usize,
+    next: Vec<usize>,
+    /// The next to win, once the round is over. +0x140.
+    winner: Option<usize>,
+    /// +0x13c.
+    ended: bool,
+    /// 0: out, 1.0: up. +0x6c.
+    bars: i32,
+    bars_up: bool,
+    /// Ticks until they leave; 0: they stay. +0x74.
+    bars_leave: i32,
+    texts: Texts,
+    /// The last `say` said.
+    said: Option<Message>,
+}
+
+impl Game {
+    /// `teams`: ids of their worms, each team its own alliance.
+    pub fn new(mut world: World, scheme: Scheme, teams: &[Vec<u32>]) -> Self {
+        world.fall_damage = if scheme.fall_damage { FALL_DAMAGE } else { 0 };
+        for (id, worm) in world.worms_mut() {
+            if let Some(team) = teams.iter().position(|t| t.contains(&id)) {
+                worm.team = team;
+                worm.grave = team as i32 % 6 + 1;
+            }
+            worm.health = scheme.health;
+            worm.shown = scheme.health;
+        }
+        let teams: Vec<Team> = teams
+            .iter()
+            .enumerate()
+            .map(|(ally, ids)| {
+                let worms: Vec<_> = ids.iter().map(|&id| Record { id, health: scheme.health, gone: false }).collect();
+                Team { ally, last: None, shown: worms.iter().map(|w| w.health).sum(), worms }
+            })
+            .collect();
+        Self {
+            world,
+            active: None,
+            clock: 0,
+            round: scheme.round * 1000,
+            retreat: 0,
+            retreat_left: 0,
+            pause: 0,
+            acted: false,
+            shot: false,
+            retreated: false,
+            paused: false,
+            turn_over: true,
+            sudden_in: (scheme.round == 0 && scheme.sudden != Sudden::End) as i32,
+            sudden: false,
+            water_due: false,
+            begun: false,
+            ally: 0,
+            next: vec![0; teams.len()],
+            winner: None,
+            ended: false,
+            bars: 0,
+            bars_up: false,
+            bars_leave: 0,
+            texts: Texts::default(),
+            said: None,
+            scheme,
+            teams,
+        }
+    }
+
+    pub fn active(&self) -> Option<Active> {
+        self.active
+    }
+
+    /// ms.
+    pub fn clock(&self) -> i32 {
+        self.clock
+    }
+
+    pub fn round(&self) -> i32 {
+        self.round
+    }
+
+    pub fn retreat(&self) -> i32 {
+        self.retreat_left
+    }
+
+    pub fn sudden(&self) -> bool {
+        self.sudden
+    }
+
+    /// The active worm was told something.
+    pub fn acted(&self) -> bool {
+        self.acted
+    }
+
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
+    /// The teams' bars: 0: out, 1.0: up.
+    pub fn bars(&self) -> i32 {
+        self.bars
+    }
+
+    /// The line of text and how much of it is there, 0..=1.0.
+    pub fn text(&self) -> Option<(Message, i32)> {
+        self.texts.queue.front().map(|&m| (m, self.texts.phase))
+    }
+
+    /// The last one on the game's course, up or not.
+    pub fn message(&self) -> Option<Message> {
+        self.said
+    }
+
+    fn body(&self, id: u32) -> Option<(&Body, &Worm)> {
+        let body = &self.world.bodies[self.world.find(id)?];
+        Some((body, body.worm()?))
+    }
+
+    fn worms(&self) -> impl Iterator<Item = &Worm> {
+        self.world.bodies.iter().filter_map(Body::worm)
+    }
+
+    /// What `Input::Select` may be given, if anything.
+    pub fn switch(&self) -> Option<u32> {
+        let active = self.active.filter(|_| self.scheme.select && !self.acted)?;
+        let team = &self.teams[active.team];
+        team.next().map(|w| team.worms[w].id).filter(|&id| id != active.worm)
+    }
+
+    /// `Worm` only reaches the active one while it has control, `Select` only does what `switch` says; the others are
+    /// not the game's and always work.
+    pub fn tick(&mut self, inputs: &[Input]) -> Vec<Event> {
+        let mut passed = Vec::with_capacity(inputs.len());
+        let mut set = None;
+        for input in inputs {
+            match input {
+                Input::Worm { act: Act::Place(_), .. } | Input::Throw(_) | Input::Explode { .. } => {}
+                &Input::Worm { id, act } => {
+                    let active = self.active.is_some_and(|a| a.worm == id);
+                    if !active || !self.body(id).is_some_and(|(_, w)| w.control) {
+                        continue;
+                    }
+                    if matches!(act, Act::Fuse(_) | Act::Bounce(_)) && self.body(id).is_some_and(|(_, w)| w.sets()) {
+                        set = Some(id);
+                    }
+                    // Message 0x48.
+                    self.acted = true;
+                    self.pause = 0;
+                    if self.bars_leave == 0 {
+                        self.bars_leave = BARS;
+                    }
+                }
+                &Input::Select(id) => {
+                    if self.switch() != Some(id) {
+                        continue;
+                    }
+                    if let Some(active) = &mut self.active {
+                        active.worm = id;
+                        let team = &mut self.teams[active.team];
+                        team.last = team.worms.iter().position(|w| w.id == id);
+                    }
+                }
+            }
+            passed.push(input.clone());
+        }
+        let events = self.world.tick(&passed);
+        // 0x418920, 0x4189b0: also if it was so before.
+        if let Some((_, worm)) = set.and_then(|id| self.body(id)) {
+            let weapon = Message::Weapon { fuse: worm.fuse, bounce: worm.bounce };
+            self.texts.replace(weapon);
+        }
+        self.record();
+        self.slide_bars();
+        self.texts.update();
+        self.update();
+        events
+    }
+
+    fn record(&mut self) {
+        for worm in self.teams.iter_mut().flat_map(|t| &mut t.worms).filter(|w| !w.gone) {
+            match self.world.find(worm.id).and_then(|i| self.world.bodies[i].worm()) {
+                Some(body) => worm.health = body.health,
+                None => (worm.health, worm.gone) = (0, true),
+            }
+        }
+    }
+
+    fn slide_bars(&mut self) {
+        if self.bars_leave > 0 {
+            self.bars_leave -= 1;
+            self.bars_up &= self.bars_leave != 0;
+        }
+        let to = if self.bars_up { ONE } else { 0 };
+        // (The last two steps are one.)
+        self.bars = if (to - self.bars).abs() < 2 * SLIDE + 2 { to } else { self.bars + (to - self.bars).signum() * SLIDE };
+    }
+
+    /// Whether they are up; if not, they come. 0x44b160.
+    fn raise_bars(&mut self) -> bool {
+        self.bars_up = true;
+        self.bars_leave = 0;
+        self.bars == ONE
+    }
+
+    fn say(&mut self, message: Message) {
+        self.said = Some(message);
+        self.texts.push(message);
+    }
+
+    /// 0x43fb60.
+    fn wait(&mut self, seconds: i32) {
+        self.world.busy = seconds * 50;
+    }
+
+    fn acting(&self) -> bool {
+        self.active.and_then(|a| self.body(a.worm)).is_some_and(|(_, w)| w.state.acting())
+    }
+
+    /// 0x4532b0.
+    fn running(&self) -> bool {
+        self.active.is_some()
+            && !self.paused
+            && !self.shot
+            && self.retreat_left == 0
+            && self.pause == 0
+            && !self.acting()
+    }
+
+    fn damaged(&self) -> bool {
+        self.worms().any(|w| w.damage != 0)
+    }
+
+    /// 0x454a20.
+    fn round_over(&self) -> bool {
+        if self.scheme.sudden == Sudden::End && self.round == 0 && self.active.is_none() {
+            return true;
+        }
+        let mut allies = self.teams.iter().filter(|t| t.health() > 0).map(|t| t.ally);
+        let first = allies.next();
+        !allies.any(|ally| Some(ally) != first)
+    }
+
+    /// 0x4548f0; `true`: +0x144.
+    fn end_turn(&mut self, turn_over: bool) {
+        self.world.select(0);
+        self.active = None;
+        self.shot = false;
+        self.retreat_left = 0;
+        self.retreated = false;
+        self.paused = false;
+        self.pause = 0;
+        self.turn_over |= turn_over;
+        self.wait(2);
+    }
+
+    /// Messages 0x36, 0x37.
+    fn set_control(&mut self, id: u32, control: bool) {
+        if let Some((_, worm)) = self.world.worms_mut().find(|&(i, _)| i == id) {
+            worm.control = control;
+        }
+        self.paused = !control;
+    }
+
+    /// 0x455610.
+    fn update(&mut self) {
+        if self.ended {
+            return;
+        }
+        if self.active.is_some() && std::mem::take(&mut self.world.shot) {
+            self.shot = true;
+        }
+        // (The team's, which comes first.)
+        self.pause = (self.pause - TICK_MS).max(0);
+        if self.running() {
+            self.clock = (self.clock - TICK_MS).max(0);
+            if self.round > 0 {
+                self.round = (self.round - TICK_MS).max(0);
+                if self.round == 0 && self.scheme.sudden != Sudden::End && !self.sudden {
+                    self.sudden_in = (self.world.random() & 0xff) as i32 % self.teams.len() as i32 + 1;
+                }
+            }
+            if self.clock == 0 {
+                self.end_turn(true);
+                return;
+            }
+        }
+        if let Some(active) = self.active
+            && self.go_on(active)
+        {
+            return;
+        }
+        if self.world.busy() {
+            return;
+        }
+        if let Some(active) = self.active {
+            if self.round_over() {
+                self.end_turn(false);
+                return;
+            }
+            if !self.paused {
+                if !self.shot && self.retreat_left == 0 && self.damaged() && !self.acting() {
+                    self.set_control(active.worm, false);
+                }
+                return;
+            }
+        }
+        if self.retreat_left == 0 {
+            self.settle();
+        }
+    }
+
+    /// What may end the turn; `true`: nothing else in this tick.
+    fn go_on(&mut self, active: Active) -> bool {
+        let Some((_, worm)) = self.body(active.worm) else {
+            self.end_turn(true);
+            return true;
+        };
+        if worm.damage != 0 || worm.state.out_of_control() {
+            self.end_turn(true);
+            return true;
+        }
+        if self.shot && !worm.state.acting() {
+            self.shot = false;
+            self.retreated = false;
+            self.retreat_left = self.retreat.max(1);
+            self.world.disarm(active.worm);
+            return true;
+        }
+        if self.retreat_left > 0 {
+            self.retreat_left = (self.retreat_left - TICK_MS).max(0);
+            if self.retreat_left == 0 {
+                self.set_control(active.worm, false);
+                self.retreated = true;
+                return true;
+            }
+        }
+        let missile = |b: &Body| matches!(&b.kind, Kind::Grenade(g) if g.team == Some(active.team));
+        if self.retreated && !self.world.bodies.iter().any(missile) {
+            self.end_turn(true);
+            return true;
+        }
+        false
+    }
+
+    /// The first that applies.
+    fn settle(&mut self) {
+        if self.damaged() {
+            if self.raise_bars() {
+                self.world.worms_mut().for_each(|(_, w)| w.show_damage());
+            }
+            return;
+        }
+        // (How fast is not read.)
+        if self.teams.iter().any(|t| t.shown != t.health()) {
+            if self.raise_bars() {
+                for team in &mut self.teams {
+                    let way = team.health() - team.shown;
+                    team.shown += way.signum() * ((way.abs() + 9) / 10);
+                }
+            }
+            return;
+        }
+        // 0x44ab80.
+        let dead = self.world.bodies.iter().filter(|b| b.worm().is_some_and(|w| w.health == 0));
+        if let Some(id) = dead.min_by_key(|b| b.at[0]).map(|b| b.id) {
+            let worm = self.world.worms_mut().find(|&(i, _)| i == id);
+            worm.expect("it was just found").1.dying = true;
+            return;
+        }
+        // 0x44b690.
+        if !self.texts.queue.is_empty() {
+            return;
+        }
+        if self.round_over() {
+            if self.active.is_some() {
+                self.end_turn(false);
+            } else {
+                self.finish();
+            }
+        } else if self.turn_over {
+            self.between_turns();
+        } else if let Some(active) = self.active {
+            self.set_control(active.worm, true);
+        }
+    }
+
+    /// One winner after another. 0x452b00.
+    fn finish(&mut self) {
+        let Some(from) = self.winner else {
+            self.winner = Some(0);
+            if self.teams.iter().all(|t| t.health() == 0) {
+                self.say(Message::Draw);
+                self.wait(3);
+            }
+            return;
+        };
+        let total = |ally| self.teams.iter().filter(|t| t.ally == ally).map(Team::health).sum::<i32>();
+        let best = (0..self.next.len()).max_by_key(|&ally| (total(ally), std::cmp::Reverse(ally)));
+        let wins = |t: &Team| t.health() > 0 && (self.scheme.sudden != Sudden::End || Some(t.ally) == best);
+        match (from..self.teams.len()).find(|&t| wins(&self.teams[t])) {
+            Some(team) => {
+                self.winner = Some(team + 1);
+                self.say(Message::Won(team));
+                self.wait(3);
+            }
+            None => self.ended = true,
+        }
+    }
+
+    fn between_turns(&mut self) {
+        let by = self.scheme.water.pow(2) * 5;
+        if std::mem::take(&mut self.water_due) {
+            self.world.raise_water(by, 1);
+            return;
+        }
+        if self.sudden_in > 0 {
+            self.sudden_in -= 1;
+            if self.sudden_in == 0 {
+                self.say(Message::SuddenDeath);
+                self.sudden = true;
+                self.round = 0;
+                match self.scheme.sudden {
+                    Sudden::Nuclear => self.world.raise_water(by, 8),
+                    Sudden::Weak => self.world.worms_mut().for_each(|(_, w)| w.weaken()),
+                    Sudden::End | Sudden::Water => {}
+                }
+                self.water_due = self.scheme.sudden != Sudden::Nuclear;
+                self.wait(1);
+                return;
+            }
+        }
+        // Whether a crate comes. 0x453b20.
+        self.world.random();
+        if !std::mem::replace(&mut self.begun, true) {
+            self.wait(1);
+        }
+        self.start();
+    }
+
+    /// 0x452540.
+    fn next_team(&mut self) -> Option<usize> {
+        let n = self.teams.len();
+        let allies = self.next.len();
+        for _ in 0..allies {
+            let ally = self.ally;
+            self.ally = (ally + 1) % allies;
+            for _ in 0..n {
+                let team = self.next[ally];
+                self.next[ally] = (team + 1) % n;
+                if self.teams[team].ally == ally && self.teams[team].health() > 0 {
+                    return Some(team);
+                }
+            }
+        }
+        None
+    }
+
+    /// 0x4544d0.
+    fn start(&mut self) {
+        let Some(team) = self.next_team() else { return };
+        let Some(next) = self.teams[team].next() else { return };
+        self.teams[team].last = Some(next);
+        let worm = self.teams[team].worms[next].id;
+        self.turn_over = false;
+        self.active = Some(Active { team, worm });
+        self.clock = self.scheme.turn * 1000;
+        self.round = (self.round + 999) / 1000 * 1000;
+        self.retreat = self.scheme.retreat * 1000;
+        self.pause = self.scheme.hot_seat * 1000;
+        self.acted = false;
+        self.world.shot = false;
+        self.world.select(worm);
+        self.raise_bars();
+        if let Some((body, _)) = self.body(worm) {
+            self.roll_wind(body.at[0]);
+        }
+        self.water_due = self.sudden;
+        self.say(Message::Turn { team, worm });
+    }
+
+    /// 0x452260.
+    fn roll_wind(&mut self, x: i32) {
+        let width = self.world.land.bounds().x1;
+        let middle = (width / 2 - (x >> 16)) * 15 / width;
+        let mut wind = 0;
+        // (The random's low byte may repeat itself within a tick.)
+        for _ in 0..10 {
+            let n = (middle + (self.world.random() & 0xff) as i32 % 21 - 10).clamp(-10, 10);
+            wind = n * ONE / 35;
+            if (wind - self.world.wind).abs() >= 0xccc {
+                break;
+            }
+        }
+        self.world.wind = wind * self.scheme.wind / 100;
+    }
+}

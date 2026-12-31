@@ -1,0 +1,522 @@
+use land::Land;
+use land::mask::Mask;
+use loader::img::Img;
+use loader::pixels::{Palette, Pixels};
+use physics::body::{Body, Kind};
+use physics::fixed::ONE;
+use physics::grenade::Throw;
+use physics::shape::Shape;
+use physics::turn::{Game, Message, Scheme, Sudden};
+use physics::world::{Event, Input, World};
+use physics::worm::{Act, HEALTH, State, Worm};
+
+const WIDTH: usize = 1920;
+const HEIGHT: usize = 700;
+
+/// A floor at y 600, water at the map's bottom; every worm is 9x16.
+fn game_at(scheme: Scheme, seed: u32, teams: &[&[i32]]) -> Game {
+    let mut image = Img { palette: Palette(vec![[0, 9, 0]]), pixels: Pixels::new(WIDTH, HEIGHT) };
+    image.pixels.data[600 * WIDTH..].fill(1);
+    let soil = Img { palette: Palette::default(), pixels: Pixels::new(256, 256) };
+    let grenade = Shape::full(7, 5, [3, 2]);
+    let mut worm = Mask::new(9, 16);
+    (0..16 * 9).for_each(|i| worm.set(i % 9, i / 9, true));
+    let shapes = vec![grenade.clone(), grenade.clone(), grenade, Shape { mask: worm, origin: [4, 9] }];
+    let mut world = World::new(Land::new(&image, &soil, [0; 4]), shapes, HEIGHT as i32, seed);
+    let mut spawn = |&x: &i32| world.spawn_worm([x * ONE, 550 * ONE]).unwrap();
+    let teams: Vec<Vec<u32>> = teams.iter().map(|t| t.iter().map(&mut spawn).collect()).collect();
+    Game::new(world, scheme, &teams)
+}
+
+fn game(teams: &[&[i32]]) -> Game {
+    game_at(quick(), 0, teams)
+}
+
+/// No hot-seat pause.
+fn quick() -> Scheme {
+    Scheme { hot_seat: 0, ..Scheme::default() }
+}
+
+fn body(game: &Game, id: u32) -> Option<&Body> {
+    game.world.bodies().iter().find(|b| b.id == id)
+}
+
+fn worm(game: &Game, id: u32) -> &Worm {
+    body(game, id).unwrap().worm().unwrap()
+}
+
+fn active(game: &Game) -> u32 {
+    game.active().unwrap().worm
+}
+
+fn act(game: &mut Game, act: Act) {
+    let id = active(game);
+    game.tick(&[Input::Worm { id, act }]);
+}
+
+/// Ticks until `done`, that one included.
+#[track_caller]
+fn until(game: &mut Game, most: i32, done: impl Fn(&Game) -> bool) -> i32 {
+    for n in 1..=most {
+        game.tick(&[]);
+        if done(game) {
+            return n;
+        }
+    }
+    panic!("not in {most} ticks: {:?} {:?}", game.active(), game.world.bodies());
+}
+
+#[track_caller]
+fn begin(game: &mut Game) -> u32 {
+    until(game, 4000, |g| g.active().is_some());
+    active(game)
+}
+
+/// Damages without a turn; `size` at 10 px below its middle.
+fn blast(game: &mut Game, id: u32, size: i32) {
+    let [x, y] = body(game, id).unwrap().at;
+    game.tick(&[Input::Explode { at: [x, y + 10 * ONE], size }]);
+}
+
+fn kill(game: &mut Game, id: u32) {
+    for _ in 0..4 {
+        blast(game, id, 100);
+    }
+}
+
+fn graves(game: &Game) -> usize {
+    game.world.bodies().iter().filter(|b| matches!(b.kind, Kind::Grave(_))).count()
+}
+
+#[test]
+fn teams_and_worms_in_order() {
+    let scheme = Scheme { turn: 1, ..quick() };
+    let mut game = game_at(scheme, 0, &[&[200, 1000], &[400, 1200], &[600]]);
+    let mut order = Vec::new();
+    for _ in 0..8 {
+        order.push(begin(&mut game));
+        assert!(worm(&game, active(&game)).selected);
+        // The first tick is spent waiting.
+        assert!((50..=51).contains(&until(&mut game, 400, |g| g.active().is_none())));
+    }
+    assert_eq!(order, [1, 3, 5, 2, 4, 5, 1, 3]);
+}
+
+#[test]
+fn dead_ones_are_skipped() {
+    let mut game = game_at(Scheme { turn: 1, ..quick() }, 0, &[&[200, 1000], &[600], &[1500]]);
+    begin(&mut game);
+    kill(&mut game, 2);
+    kill(&mut game, 3);
+    until(&mut game, 3000, |g| g.teams[0].worms[1].gone && g.teams[1].worms[0].gone);
+    let order = [0; 4].map(|_| {
+        until(&mut game, 3000, |g| g.active().is_none());
+        begin(&mut game)
+    });
+    assert!(order.windows(2).all(|w| w[0] != w[1]) && order.iter().all(|id| [1, 4].contains(id)), "{order:?}");
+}
+
+#[test]
+fn only_the_active_one_obeys() {
+    let mut game = game(&[&[200], &[600]]);
+    let id = begin(&mut game);
+    let other = 3 - id;
+    let from = [id, other].map(|id| body(&game, id).unwrap().at[0]);
+    for _ in 0..20 {
+        game.tick(&[id, other].map(|id| Input::Worm { id, act: Act::Right }));
+    }
+    let to = [id, other].map(|id| body(&game, id).unwrap().at[0]);
+    assert!(to[0] > from[0] && to[1] == from[1]);
+}
+
+#[test]
+fn the_hot_seat_pause_holds_the_clock() {
+    let mut game = game_at(Scheme::default(), 0, &[&[200], &[600]]);
+    begin(&mut game);
+    assert_eq!(until(&mut game, 400, |g| g.clock() < 45_000), 250);
+    let mut game = game_at(Scheme::default(), 0, &[&[200], &[600]]);
+    begin(&mut game);
+    act(&mut game, Act::Right);
+    assert_eq!(game.clock(), 45_000 - 20);
+}
+
+/// Throws to the right; the tick after `State::Done`.
+fn throw(game: &mut Game, fuse: i32, ticks: usize) {
+    act(game, Act::Fuse(fuse));
+    act(game, Act::Fire);
+    for _ in 0..ticks {
+        game.tick(&[]);
+    }
+    act(game, Act::Release);
+    until(game, 20, |g| g.retreat() > 0);
+}
+
+#[test]
+fn the_shot_stops_the_clock_and_leaves_a_retreat() {
+    let mut game = game(&[&[200], &[1700]]);
+    let id = begin(&mut game);
+    act(&mut game, Act::Fuse(5000));
+    act(&mut game, Act::Fire);
+    let clock = game.clock();
+    assert!(clock < 45_000 && worm(&game, id).state == State::Charging);
+    for _ in 0..30 {
+        game.tick(&[]);
+    }
+    act(&mut game, Act::Release);
+    until(&mut game, 20, |g| g.retreat() > 0);
+    assert_eq!((game.clock(), game.retreat()), (clock, 3000));
+    // No second one, but it walks.
+    act(&mut game, Act::Fire);
+    assert_eq!(worm(&game, id).state, State::Standing);
+    let from = body(&game, id).unwrap().at[0];
+    let mut ticks = 1;
+    while game.retreat() > 0 {
+        act(&mut game, Act::Left);
+        ticks += 1;
+    }
+    assert_eq!((ticks, game.clock()), (150, clock));
+    let to = body(&game, id).unwrap().at[0];
+    assert!(to < from);
+    // The grenade is waited for, the worm has lost control.
+    act(&mut game, Act::Left);
+    assert_eq!(body(&game, id).unwrap().at[0], to);
+    assert_eq!(active(&game), id);
+    until(&mut game, 200, |g| g.active().is_none());
+    assert!(!game.world.bodies().iter().any(|b| matches!(b.kind, Kind::Grenade(_))));
+    assert_ne!(begin(&mut game), id);
+}
+
+#[test]
+fn being_hit_by_its_own_ends_the_turn() {
+    let mut game = game(&[&[200], &[1700]]);
+    let id = begin(&mut game);
+    for _ in 0..64 {
+        act(&mut game, Act::Up);
+    }
+    throw(&mut game, 1000, 2);
+    until(&mut game, 100, |g| worm(g, id).health < HEALTH);
+    // In the same tick, in the middle of the retreat.
+    assert!(game.active().is_none());
+    // The label waits for all to rest.
+    assert_eq!(worm(&game, id).shown, HEALTH);
+    until(&mut game, 1500, |g| worm(g, id).number.is_some());
+    let shown = worm(&game, id);
+    assert_eq!((shown.shown, shown.number.unwrap().0), (shown.health, HEALTH - shown.health));
+    assert_eq!(until(&mut game, 100, |g| worm(g, id).number.is_none()), 72);
+    assert_eq!(begin(&mut game), 3 - id);
+    assert_eq!(game.teams[0].shown, game.teams[0].health());
+}
+
+#[test]
+fn the_clock_does_not_end_a_charge() {
+    let mut game = game_at(Scheme { turn: 1, ..quick() }, 0, &[&[200], &[1700]]);
+    let id = begin(&mut game);
+    until(&mut game, 60, |g| g.clock() == 20);
+    act(&mut game, Act::Fire);
+    until(&mut game, 100, |g| worm(g, id).state == State::Thrown);
+    assert_eq!((active(&game), game.clock()), (id, 20));
+    until(&mut game, 20, |g| g.retreat() > 0);
+}
+
+#[test]
+fn damage_to_others_is_settled_within_the_turn() {
+    let mut game = game(&[&[200], &[1700]]);
+    let id = begin(&mut game);
+    blast(&mut game, 3 - id, 20);
+    until(&mut game, 1500, |g| worm(g, 3 - id).number.is_some());
+    assert_eq!(active(&game), id);
+    let from = body(&game, id).unwrap().at[0];
+    act(&mut game, Act::Right);
+    assert_eq!(body(&game, id).unwrap().at[0], from);
+    let clock = game.clock();
+    until(&mut game, 300, |g| g.clock() < clock);
+    act(&mut game, Act::Right);
+    act(&mut game, Act::Right);
+    assert_eq!(worm(&game, id).state, State::Walking);
+}
+
+/// Ids in the order they went.
+fn gone(game: &mut Game, ticks: usize) -> Vec<u32> {
+    let mut gone = Vec::new();
+    for _ in 0..ticks {
+        game.tick(&[]);
+        for w in game.teams.iter().flat_map(|t| &t.worms).filter(|w| w.gone) {
+            if !gone.contains(&w.id) {
+                gone.push(w.id);
+            }
+        }
+        // One at a time.
+        let dying = |b: &&Body| b.worm().is_some_and(|w| w.state == State::Dying);
+        assert!(game.world.bodies().iter().filter(dying).count() <= 1);
+    }
+    gone
+}
+
+#[test]
+fn the_leftmost_dies_first() {
+    let mut game = game_at(Scheme { health: 1, ..quick() }, 0, &[&[200], &[1500], &[600], &[1000]]);
+    begin(&mut game);
+    for id in [2, 4, 3] {
+        blast(&mut game, id, 10);
+        assert_eq!(worm(&game, id).health, 0);
+    }
+    assert_eq!(gone(&mut game, 1500), [3, 4, 2]);
+    assert_eq!(graves(&game), 3);
+}
+
+#[test]
+fn a_death_kills_the_next() {
+    let mut game = game_at(Scheme { health: 10, ..quick() }, 0, &[&[200], &[1500], &[1000], &[600]]);
+    begin(&mut game);
+    for _ in 0..3 {
+        blast(&mut game, 4, 14);
+    }
+    until(&mut game, 1500, |g| worm(g, 4).state == State::Standing);
+    // Beside 3, which is unhurt.
+    game.tick(&[Input::Worm { id: 4, act: Act::Place([980 * ONE, 590 * ONE]) }]);
+    assert_eq!((worm(&game, 3).health, worm(&game, 4).health), (10, 0));
+    assert_eq!(gone(&mut game, 1500), [4, 3]);
+    assert_eq!((worm(&game, 1).health, worm(&game, 2).health, graves(&game)), (10, 10, 2));
+}
+
+#[test]
+fn a_turn_starts_when_all_rests() {
+    let mut game = game(&[&[200, 500], &[600], &[1700]]);
+    begin(&mut game);
+    blast(&mut game, 1, 60);
+    kill(&mut game, 3);
+    assert!(game.active().is_none());
+    begin(&mut game);
+    let settled = |b: &Body| !b.moving() && b.worm().is_none_or(|w| w.health > 0 && w.damage == 0);
+    assert!(game.world.bodies().iter().all(settled));
+    assert_eq!((active(&game), graves(&game)), (4, 1));
+}
+
+#[test]
+fn a_death_takes_its_time_and_the_grave_hops() {
+    let mut game = game_at(Scheme { health: 1, ..quick() }, 0, &[&[200], &[1700], &[900]]);
+    begin(&mut game);
+    blast(&mut game, 3, 20);
+    until(&mut game, 1500, |g| worm(g, 3).state == State::Dying);
+    let at = body(&game, 3).unwrap().at;
+    // The update that turned it into it was the first.
+    assert_eq!(until(&mut game, 200, |g| body(g, 3).is_none()), 86);
+    let grave = |g: &Game| g.world.bodies().iter().find(|b| matches!(b.kind, Kind::Grave(_))).cloned();
+    let up = grave(&game).unwrap();
+    assert_eq!((up.at, up.speed), (at, [0, -2 * ONE]));
+    let id = up.id;
+    let mut top = i32::MAX;
+    for _ in 0..400 {
+        game.tick(&[]);
+        top = top.min(body(&game, id).unwrap().at[1]);
+    }
+    let down = grave(&game).unwrap();
+    assert!(top < at[1] && down.at[1] > at[1] && down.at[0] == at[0] && !down.moving(), "{down:?}");
+    // Another blast only lifts it.
+    game.tick(&[Input::Explode { at: [at[0] - 20 * ONE, down.at[1] + 5 * ONE], size: 50 }]);
+    let hit = body(&game, id).unwrap();
+    assert!(hit.speed[0] == 0 && hit.speed[1] < 0, "{hit:?}");
+}
+
+#[test]
+fn the_active_one_drowns() {
+    let mut game = game(&[&[200, 900], &[1700]]);
+    let id = begin(&mut game);
+    game.tick(&[Input::Worm { id, act: Act::Place([-50 * ONE, 500 * ONE]) }]);
+    until(&mut game, 300, |g| worm(g, id).state == State::Drowning);
+    assert!(game.active().is_none());
+    until(&mut game, 1500, |g| body(g, id).is_none());
+    assert_eq!((graves(&game), game.teams[0].health()), (0, HEALTH));
+    assert_eq!(begin(&mut game), 3);
+}
+
+#[test]
+fn switches_before_the_first_action_only() {
+    let mut game = game_at(Scheme { select: true, ..quick() }, 0, &[&[200, 900, 1100], &[1700]]);
+    begin(&mut game);
+    assert_eq!(game.switch(), Some(2));
+    game.tick(&[Input::Select(4)]);
+    assert_eq!(active(&game), 1);
+    game.tick(&[Input::Select(2)]);
+    assert!(active(&game) == 2 && worm(&game, 2).selected && !worm(&game, 1).selected);
+    act(&mut game, Act::Up);
+    assert_eq!(game.switch(), None);
+}
+
+/// 16.16 at n = 1.
+const N: i32 = ONE / 35;
+
+#[test]
+fn wind_blows_toward_the_middle() {
+    let sum = |x: i32| {
+        let mut sum = 0;
+        for seed in 0..200 {
+            let mut game = game_at(quick(), seed, &[&[x], &[960]]);
+            begin(&mut game);
+            let wind = game.world.wind;
+            assert!((-10 * ONE / 35..=10 * ONE / 35).contains(&wind));
+            sum += wind / N;
+        }
+        sum
+    };
+    let sums = [100, 960, 1820].map(sum);
+    assert!(sums[0] > 600 && sums[1].abs() < 400 && sums[2] < -600, "{sums:?}");
+}
+
+#[test]
+fn sudden_death_within_as_many_turns_as_teams() {
+    let mut seen = [0; 4];
+    for seed in 0..12 {
+        let scheme = Scheme { round: 1, turn: 2, sudden: Sudden::Water, ..quick() };
+        let mut game = game_at(scheme, seed, &[&[200], &[900], &[1700]]);
+        let mut turns = 0;
+        while !game.sudden() {
+            begin(&mut game);
+            turns += 1;
+            until(&mut game, 200, |g| g.active().is_none());
+            until(&mut game, 600, |g| g.active().is_some() || g.sudden());
+        }
+        assert_eq!(game.round(), 0);
+        seen[turns] += 1;
+    }
+    assert!(seen[0] == 0 && seen[1..].iter().all(|&n| n > 0), "{seen:?}");
+}
+
+#[test]
+fn sudden_death_weakens_and_the_water_rises() {
+    let mut game = game_at(Scheme { round: 0, turn: 1, ..quick() }, 0, &[&[200], &[1700]]);
+    // At once.
+    until(&mut game, 10, |g| g.sudden());
+    until(&mut game, 200, |g| worm(g, 1).shown == 1 && worm(g, 2).shown == 1);
+    assert_eq!(worm(&game, 1).number.unwrap().0, HEALTH - 1);
+    let start = game.world.water;
+    until(&mut game, 500, |g| g.world.water < start);
+    let mut ticks = 1;
+    let mut floods = 0;
+    while game.world.water > start - 20 {
+        for event in game.tick(&[]) {
+            let Event::Flood(r) = event else { panic!("{event:?}") };
+            assert_eq!((r.x0, r.x1), (0, WIDTH as i32));
+            floods += r.y1 - r.y0;
+        }
+        ticks += 1;
+    }
+    assert!((45..=50).contains(&ticks), "{ticks}");
+    assert!(floods >= 19);
+    for _ in 0..20 {
+        game.tick(&[]);
+    }
+    assert_eq!(game.world.water, start - 20);
+    assert!(!game.world.land.solid(500, start - 20) && game.world.land.solid(500, start - 21));
+    begin(&mut game);
+    // 20 a turn; all drown in the end.
+    until(&mut game, 200, |g| g.active().is_none());
+    begin(&mut game);
+    assert_eq!(game.world.water, start - 40);
+    until(&mut game, 60_000, Game::ended);
+    assert_eq!(game.message().unwrap(), Message::Draw);
+}
+
+#[test]
+fn the_last_team_wins() {
+    let mut game = game(&[&[200], &[1700]]);
+    begin(&mut game);
+    kill(&mut game, 2);
+    until(&mut game, 3000, |g| matches!(g.message(), Some(Message::Won(0))));
+    assert!(!game.ended() && body(&game, 2).is_none());
+    assert!((150..=152).contains(&until(&mut game, 200, Game::ended)));
+}
+
+#[test]
+fn without_sudden_death_the_better_team_wins() {
+    let scheme = Scheme { round: 1, turn: 1, sudden: Sudden::End, ..quick() };
+    let mut game = game_at(scheme, 0, &[&[200], &[1700, 1500]]);
+    until(&mut game, 1000, Game::ended);
+    assert_eq!(game.message().unwrap(), Message::Won(1));
+}
+
+/// Rounds of nonsense: they all end.
+#[test]
+fn soak() {
+    for seed in 0..6u32 {
+        let scheme = Scheme { round: 60, turn: 8, ..Scheme::default() };
+        let mut game = game_at(scheme, seed, &[&[200, 700, 1200, 1600], &[300, 800, 1300, 1700]]);
+        let mut dice = seed;
+        let mut held = Act::Left;
+        let mut ticks = 0;
+        while !game.ended() {
+            dice = dice.wrapping_mul(0x19660d).wrapping_add(0x3c6ef35f);
+            let roll = dice >> 16;
+            let mut inputs = Vec::new();
+            if let Some(active) = game.active() {
+                let mut act = |act| inputs.push(Input::Worm { id: active.worm, act });
+                match roll % 128 {
+                    0 => held = Act::Left,
+                    1 => held = Act::Right,
+                    2 | 3 => held = Act::Up,
+                    4 => act(Act::Jump),
+                    5 => act(Act::JumpUp),
+                    6 => act(Act::Fire),
+                    7..10 => act(Act::Release),
+                    _ => {}
+                }
+                act(held);
+            }
+            if roll % 1000 == 999 {
+                let at = [(dice % 1920) as i32 * ONE, 100 * ONE];
+                inputs.push(Input::Throw(Throw { at, angle: 0, power: 0, fuse: 3000, bounce: 60 }));
+            }
+            game.tick(&inputs);
+            ticks += 1;
+            assert!(ticks < 200_000, "seed {seed}");
+        }
+    }
+}
+
+#[test]
+fn a_changed_fuse_replaces_the_text() {
+    let mut game = game(&[&[200], &[1700]]);
+    let id = begin(&mut game);
+    assert_eq!(game.text(), Some((Message::Turn { team: 0, worm: id }, 0)));
+    // One tick to begin, two in, 51 up, two out.
+    assert_eq!(until(&mut game, 100, |g| g.text().is_none()), 56);
+
+    act(&mut game, Act::Fuse(5000));
+    let phases = [0; 3].map(|_| {
+        game.tick(&[]);
+        game.text().unwrap().1
+    });
+    assert_eq!(phases, [0x9998, ONE, ONE]);
+    act(&mut game, Act::Bounce(60));
+    assert_eq!(game.text(), Some((Message::Weapon { fuse: 5000, bounce: 60 }, 0)));
+    assert_eq!(until(&mut game, 100, |g| g.text().is_none()), 55);
+    // The same again shows, too.
+    act(&mut game, Act::Bounce(60));
+    assert!(game.text().is_some());
+    until(&mut game, 100, |g| g.text().is_none());
+
+    // Not after the shot.
+    act(&mut game, Act::Fire);
+    act(&mut game, Act::Release);
+    until(&mut game, 20, |g| g.retreat() > 0);
+    act(&mut game, Act::Fuse(1000));
+    assert_eq!((worm(&game, id).fuse, game.text()), (5000, None));
+}
+
+#[test]
+fn an_aimed_weapon_is_put_away_when_time_runs_out() {
+    for way in [Act::Up, Act::Down] {
+        for ticks in [1, 20, 100] {
+            let mut game = game_at(Scheme { turn: 4, ..quick() }, 0, &[&[200], &[1700]]);
+            let id = begin(&mut game);
+            for _ in 0..ticks {
+                act(&mut game, way);
+            }
+            until(&mut game, 300, |g| g.active().is_none());
+            assert_eq!((worm(&game, id).state, worm(&game, id).anim.id), (State::Standing, 0x24c));
+            // Level first, then away; before the next turn.
+            until(&mut game, 60, |g| worm(g, id).anim.id == 0xc4);
+            assert!(game.active().is_none());
+        }
+    }
+}
