@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 
 use crate::body::{Body, Kind};
 use crate::fixed::ONE;
-use crate::grenade::TICK_MS;
+use crate::missile::TICK_MS;
+use crate::weapon::Weapon;
 use crate::world::{Event, Input, World};
 use crate::worm::{Act, FALL_DAMAGE, HEALTH, Worm};
 
@@ -98,8 +99,8 @@ impl Team {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Message {
     Turn { team: usize, worm: u32 },
-    /// ms, percent. 0x415a60.
-    Weapon { fuse: i32, bounce: i32 },
+    /// ms, percent: the worm's, whether or not the weapon's row has its own. 0x415a60.
+    Weapon { weapon: Weapon, fuse: i32, bounce: i32 },
     SuddenDeath,
     Won(usize),
     Draw,
@@ -339,7 +340,9 @@ impl Game {
     /// not the game's and always work.
     pub fn tick(&mut self, inputs: &[Input]) -> Vec<Event> {
         let mut passed = Vec::with_capacity(inputs.len());
+        // Whose text of its weapon comes up.
         let mut set = None;
+        let mut chosen = None;
         for input in inputs {
             match input {
                 Input::Worm { act: Act::Place(_), .. } | Input::Throw(_) | Input::Explode { .. } => {}
@@ -348,8 +351,20 @@ impl Game {
                     if !active || !self.body(id).is_some_and(|(_, w)| w.control) {
                         continue;
                     }
-                    if matches!(act, Act::Fuse(_) | Act::Bounce(_)) && self.body(id).is_some_and(|(_, w)| w.sets()) {
-                        set = Some(id);
+                    if let Some((_, worm)) = self.body(id).filter(|(_, w)| w.sets()) {
+                        if let Act::Choose(weapon) = act {
+                            chosen = Some((id, weapon));
+                        }
+                        let row = chosen.filter(|c| c.0 == id).map_or(worm.weapon, |c| c.1).row();
+                        let shows = match act {
+                            Act::Choose(_) => true,
+                            Act::Fuse(_) => row.fuse == 0,
+                            Act::Bounce(_) => row.bounce == 0,
+                            _ => false,
+                        };
+                        if shows {
+                            set = Some(id);
+                        }
                     }
                     // Message 0x48.
                     self.acted = true;
@@ -374,7 +389,7 @@ impl Game {
         let events = self.world.tick(&passed);
         // 0x418920, 0x4189b0: also if it was so before.
         if let Some((_, worm)) = set.and_then(|id| self.body(id)) {
-            let weapon = Message::Weapon { fuse: worm.fuse, bounce: worm.bounce };
+            let weapon = Message::Weapon { weapon: worm.weapon, fuse: worm.fuse, bounce: worm.bounce };
             self.texts.replace(weapon);
         }
         self.record();
@@ -542,7 +557,7 @@ impl Game {
                 return true;
             }
         }
-        let missile = |b: &Body| matches!(&b.kind, Kind::Grenade(g) if g.team == Some(active.team));
+        let missile = |b: &Body| matches!(&b.kind, Kind::Missile(m) if m.team == Some(active.team));
         if self.retreated && !self.world.bodies.iter().any(missile) {
             self.end_turn(true);
             return true;

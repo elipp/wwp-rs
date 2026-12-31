@@ -3,8 +3,9 @@ use loader::img::Img;
 use loader::pixels::{Palette, Pixels};
 use physics::body::{Body, WATER, layer};
 use physics::fixed::{ONE, cos, mul, sin};
-use physics::grenade::Throw;
+use physics::missile::Throw;
 use physics::shape::Shape;
+use physics::weapon::Weapon;
 use physics::world::{Event, Input, World};
 
 const WIDTH: usize = 7000;
@@ -36,10 +37,10 @@ fn floating(layer: u32, x: i32, y: i32) -> Body {
 }
 
 fn thrown(x: i32, y: i32, fuse: i32) -> Input {
-    Input::Throw(Throw { at: at(x, y), angle: 0, power: 0, fuse, bounce: 30 })
+    Input::Throw(Throw { weapon: Weapon::Grenade, at: at(x, y), angle: 0, power: 0, fuse, bounce: 30 })
 }
 
-/// From `local/re/py/phys.py`, 1000 px further right.
+/// From `scripts/re/py/phys.py`, 1000 px further right.
 #[test]
 fn reference_throws() {
     struct Case {
@@ -252,7 +253,9 @@ fn the_same_input_gives_the_same_state() {
         let mut world = world(floor);
         let mut events = Vec::new();
         for tick in 0..600 {
-            let throw = Throw { at: at(500 + tick, 400), angle: tick * 997, power: tick * 100, fuse: 3000, bounce: 60 };
+            let weapon = Weapon::Grenade;
+            let at = at(500 + tick, 400);
+            let throw = Throw { weapon, at, angle: tick * 997, power: tick * 100, fuse: 3000, bounce: 60 };
             let input = [Input::Throw(throw)];
             events.extend(world.tick(if tick % 20 == 0 { &input } else { &[] }));
         }
@@ -261,4 +264,87 @@ fn the_same_input_gives_the_same_state() {
     let (a, b) = (run(), run());
     assert!(!a.0.is_empty() && !a.1.is_empty());
     assert_eq!(a, b);
+}
+
+fn shot(weapon: Weapon, x: i32, y: i32, angle: i32, power: i32) -> Input {
+    Input::Throw(Throw { weapon, at: at(x, y), angle, power, fuse: 5000, bounce: 30 })
+}
+
+/// To the right, half way up.
+const UP: i32 = 0x2000;
+
+#[test]
+fn a_bazooka_flies_like_a_grenade_and_bursts_on_land() {
+    let mut worlds = [Weapon::Bazooka, Weapon::Grenade].map(|weapon| {
+        let mut world = world(floor);
+        world.tick(&[shot(weapon, 500, 500, UP, 0x8000)]);
+        world
+    });
+    for tick in 1.. {
+        let [bazooka, grenade] = worlds.each_mut().map(|w| {
+            let events = w.tick(&[]);
+            (events, w.bodies().first().map(|b| (b.at, b.speed)))
+        });
+        if let [Event::Explosion { at: center, size: 50, crater: Some(_) }] = bazooka.0[..] {
+            // In the tick in which the grenade bounces, where it touched.
+            assert!(grenade.1.unwrap().1[1] < 0 && tick > 50, "{tick}");
+            assert_eq!((center[1], bazooka.1), (598 * ONE - 1, None));
+            break;
+        }
+        assert_eq!(bazooka, grenade, "{tick}");
+    }
+}
+
+#[test]
+fn wind_carries_a_bazooka_only() {
+    for (weapon, by) in [(Weapon::Bazooka, 1), (Weapon::Grenade, 0)] {
+        for wind in [0x1234, -0x1234] {
+            let mut world = world(floor);
+            world.wind = wind;
+            world.tick(&[shot(weapon, 1000, 300, UP, 0x4000)]);
+            let start = world.bodies()[0].speed[0];
+            for n in 1..=50 {
+                world.tick(&[]);
+                assert_eq!(world.bodies()[0].speed[0], start + n * wind * by, "{weapon:?} {n}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_explosion_pushes_a_bazooka_in_flight() {
+    for (weapon, pushed) in [(Weapon::Bazooka, true), (Weapon::Grenade, false)] {
+        let mut world = world(floor);
+        world.tick(&[shot(weapon, 1000, 300, 0, 0)]);
+        assert_eq!(world.tick(&[Input::Explode { at: at(980, 300), size: 50 }]).len(), 1);
+        let [body] = world.bodies() else { panic!("{weapon:?}") };
+        assert_eq!(body.speed[0] > 0, pushed, "{weapon:?}");
+    }
+}
+
+#[test]
+fn a_bazooka_bursts_by_itself_after_9_s() {
+    let mut world = world(floor);
+    world.gravity = 0;
+    // Its first update is in the same tick.
+    for update in 1..=450 {
+        let inputs = [shot(Weapon::Bazooka, 500, 300, 0, 0)];
+        assert_eq!(world.tick(if update == 1 { &inputs } else { &[] }), [], "{update}");
+    }
+    assert_eq!(world.tick(&[]).len(), 1);
+    assert!(world.bodies().is_empty());
+}
+
+#[test]
+fn water_swallows_a_bazooka() {
+    let mut world = world(floor);
+    world.water = 500;
+    world.tick(&[shot(Weapon::Bazooka, 500, 450, 0, 0)]);
+    let mut deepest = 0;
+    for _ in 0..600 {
+        assert_eq!(world.tick(&[]), []);
+        deepest = world.bodies().first().map_or(deepest, |b| b.at[1] >> 16);
+    }
+    // Through the land.
+    assert!(world.bodies().is_empty() && deepest > 620, "{deepest}");
 }

@@ -1,7 +1,7 @@
 //! `GameCollisionTask` (0x40b930) and what a step does to one body alone. Ropes (+0xc4) are left out.
 
 use crate::fixed::{ONE, div, mul};
-use crate::grenade::Grenade;
+use crate::missile::Missile;
 use crate::worm::Worm;
 
 pub mod layer {
@@ -28,7 +28,7 @@ pub const FRICTION: i32 = 96 * ONE / 100;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     Plain,
-    Grenade(Grenade),
+    Missile(Missile),
     Worm(Worm),
     Grave(Grave),
 }

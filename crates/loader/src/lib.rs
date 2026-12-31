@@ -1,4 +1,4 @@
-//! Parsers for the game's files. Addresses are `w2.exe` functions (see `local/re`).
+//! Parsers for the game's files. Addresses are `w2.exe` functions (see `scripts/re`).
 
 pub mod anim;
 pub mod archive;

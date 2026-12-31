@@ -4,9 +4,10 @@ use loader::img::Img;
 use loader::pixels::{Palette, Pixels};
 use physics::body::{Body, Kind};
 use physics::fixed::ONE;
-use physics::grenade::Throw;
+use physics::missile::Throw;
 use physics::shape::Shape;
 use physics::turn::{Game, Message, Scheme, Sudden};
+use physics::weapon::Weapon;
 use physics::world::{Event, Input, World};
 use physics::worm::{Act, HEALTH, State, Worm};
 
@@ -142,6 +143,7 @@ fn the_hot_seat_pause_holds_the_clock() {
 
 /// Throws to the right; the tick after `State::Done`.
 fn throw(game: &mut Game, fuse: i32, ticks: usize) {
+    act(game, Act::Choose(Weapon::Grenade));
     act(game, Act::Fuse(fuse));
     act(game, Act::Fire);
     for _ in 0..ticks {
@@ -155,6 +157,7 @@ fn throw(game: &mut Game, fuse: i32, ticks: usize) {
 fn the_shot_stops_the_clock_and_leaves_a_retreat() {
     let mut game = game(&[&[200], &[1700]]);
     let id = begin(&mut game);
+    act(&mut game, Act::Choose(Weapon::Grenade));
     act(&mut game, Act::Fuse(5000));
     act(&mut game, Act::Fire);
     let clock = game.clock();
@@ -182,7 +185,7 @@ fn the_shot_stops_the_clock_and_leaves_a_retreat() {
     assert_eq!(body(&game, id).unwrap().at[0], to);
     assert_eq!(active(&game), id);
     until(&mut game, 200, |g| g.active().is_none());
-    assert!(!game.world.bodies().iter().any(|b| matches!(b.kind, Kind::Grenade(_))));
+    assert!(!game.world.bodies().iter().any(|b| matches!(b.kind, Kind::Missile(_))));
     assert_ne!(begin(&mut game), id);
 }
 
@@ -458,13 +461,16 @@ fn soak() {
                     5 => act(Act::JumpUp),
                     6 => act(Act::Fire),
                     7..10 => act(Act::Release),
+                    10 => act(Act::Choose(Weapon::Bazooka)),
+                    11 => act(Act::Choose(Weapon::Grenade)),
                     _ => {}
                 }
                 act(held);
             }
             if roll % 1000 == 999 {
                 let at = [(dice % 1920) as i32 * ONE, 100 * ONE];
-                inputs.push(Input::Throw(Throw { at, angle: 0, power: 0, fuse: 3000, bounce: 60 }));
+                let weapon = Weapon::ALL[(roll / 1000 % 2) as usize];
+                inputs.push(Input::Throw(Throw { weapon, at, angle: 0, power: 0, fuse: 3000, bounce: 60 }));
             }
             game.tick(&inputs);
             ticks += 1;
@@ -481,6 +487,7 @@ fn a_changed_fuse_replaces_the_text() {
     // One tick to begin, two in, 51 up, two out.
     assert_eq!(until(&mut game, 100, |g| g.text().is_none()), 56);
 
+    act(&mut game, Act::Choose(Weapon::Grenade));
     act(&mut game, Act::Fuse(5000));
     let phases = [0; 3].map(|_| {
         game.tick(&[]);
@@ -488,7 +495,7 @@ fn a_changed_fuse_replaces_the_text() {
     });
     assert_eq!(phases, [0x9998, ONE, ONE]);
     act(&mut game, Act::Bounce(60));
-    assert_eq!(game.text(), Some((Message::Weapon { fuse: 5000, bounce: 60 }, 0)));
+    assert_eq!(game.text(), Some((Message::Weapon { weapon: Weapon::Grenade, fuse: 5000, bounce: 60 }, 0)));
     assert_eq!(until(&mut game, 100, |g| g.text().is_none()), 55);
     // The same again shows, too.
     act(&mut game, Act::Bounce(60));
@@ -509,6 +516,7 @@ fn an_aimed_weapon_is_put_away_when_time_runs_out() {
         for ticks in [1, 20, 100] {
             let mut game = game_at(Scheme { turn: 4, ..quick() }, 0, &[&[200], &[1700]]);
             let id = begin(&mut game);
+            act(&mut game, Act::Choose(Weapon::Grenade));
             for _ in 0..ticks {
                 act(&mut game, way);
             }
@@ -519,4 +527,76 @@ fn an_aimed_weapon_is_put_away_when_time_runs_out() {
             assert!(game.active().is_none());
         }
     }
+}
+
+#[test]
+fn the_text_is_the_weapons() {
+    let mut game = game(&[&[200], &[1700]]);
+    let id = begin(&mut game);
+    until(&mut game, 100, |g| g.text().is_none());
+    // The bazooka has neither, but the values are the worm's.
+    act(&mut game, Act::Fuse(5000));
+    act(&mut game, Act::Bounce(60));
+    assert_eq!((worm(&game, id).fuse, worm(&game, id).bounce, game.text()), (5000, 60, None));
+    for weapon in [Weapon::Bazooka, Weapon::Grenade] {
+        act(&mut game, Act::Choose(weapon));
+        assert_eq!(game.text(), Some((Message::Weapon { weapon, fuse: 5000, bounce: 60 }, 0)));
+    }
+    until(&mut game, 100, |g| g.text().is_none());
+    // By the weapon it has by then.
+    let inputs = [Act::Choose(Weapon::Bazooka), Act::Choose(Weapon::Grenade), Act::Fuse(2000)];
+    game.tick(&inputs.map(|act| Input::Worm { id, act }));
+    assert_eq!(game.text(), Some((Message::Weapon { weapon: Weapon::Grenade, fuse: 2000, bounce: 60 }, 0)));
+    until(&mut game, 100, |g| g.text().is_none());
+
+    // Not after the shot, which is far from it.
+    act(&mut game, Act::Fire);
+    until(&mut game, 100, |g| g.retreat() > 0);
+    act(&mut game, Act::Choose(Weapon::Bazooka));
+    assert_eq!((worm(&game, id).weapon, worm(&game, 3 - id).weapon), (Weapon::Grenade, Weapon::Bazooka));
+    assert_eq!(game.text(), None);
+    // Its own, also in its next turn.
+    until(&mut game, 1000, |g| g.active().is_none());
+    assert_eq!(begin(&mut game), 3 - id);
+    assert_eq!(worm(&game, 3 - id).weapon, Weapon::Bazooka);
+    until(&mut game, 4000, |g| g.active().is_some_and(|a| a.worm == id));
+    assert_eq!((worm(&game, id).weapon, worm(&game, id).state), (Weapon::Grenade, State::Standing));
+}
+
+#[test]
+fn choosing_ends_the_hot_seat_pause() {
+    let mut game = game_at(Scheme::default(), 0, &[&[200], &[600]]);
+    begin(&mut game);
+    act(&mut game, Act::Choose(Weapon::Bazooka));
+    assert_eq!(game.clock(), 45_000 - 20);
+}
+
+#[test]
+fn a_bazooka_is_waited_for() {
+    let mut game = game(&[&[200], &[1700]]);
+    let id = begin(&mut game);
+    game.world.wind = 0;
+    for _ in 0..63 {
+        act(&mut game, Act::Up);
+    }
+    act(&mut game, Act::Fire);
+    until(&mut game, 100, |g| g.retreat() > 0);
+    until(&mut game, 200, |g| g.retreat() == 0);
+    assert_eq!(active(&game), id);
+    assert!(game.world.bodies().iter().any(|b| matches!(b.kind, Kind::Missile(_))));
+    until(&mut game, 300, |g| g.active().is_none());
+    assert!(!game.world.bodies().iter().any(|b| matches!(b.kind, Kind::Missile(_))));
+}
+
+#[test]
+fn an_unused_launcher_is_put_away() {
+    let mut game = game_at(Scheme { turn: 4, ..quick() }, 0, &[&[200], &[1700]]);
+    let id = begin(&mut game);
+    for _ in 0..20 {
+        act(&mut game, Act::Up);
+    }
+    until(&mut game, 300, |g| g.active().is_none());
+    assert_eq!((worm(&game, id).state, worm(&game, id).anim.id), (State::Standing, 0x219));
+    until(&mut game, 60, |g| worm(g, id).anim.id == 0xc4);
+    assert!(game.active().is_none());
 }

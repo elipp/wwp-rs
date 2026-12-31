@@ -4,8 +4,9 @@ use loader::img::Img;
 use loader::pixels::{Palette, Pixels};
 use physics::body::{Body, layer};
 use physics::fixed::ONE;
-use physics::grenade::Throw;
+use physics::missile::Throw;
 use physics::shape::Shape;
+use physics::weapon::Weapon;
 use physics::world::{Event, Input, World};
 use physics::worm::{Act, HEALTH, State, Worm};
 
@@ -92,7 +93,7 @@ fn starts_on_the_ground() {
     assert_eq!(world.bodies().len(), 2);
 }
 
-/// From `local/re/py/worm.py`.
+/// From `scripts/re/py/worm.py`.
 #[test]
 fn reference_jumps() {
     // Impulse, lands on tick, x, vy before the hit, highest y in 1 / 100 px.
@@ -298,7 +299,7 @@ fn aims_in_steps() {
 #[test]
 fn raises_the_weapon_when_idle() {
     let (mut world, id) = standing(floor, 500);
-    world.tick(&[Input::Select(id)]);
+    world.tick(&[act(id, Act::Choose(Weapon::Grenade)), Input::Select(id)]);
     assert_eq!(until(&mut world, 60, |w| worm(w, id).state == State::Aiming), 24);
     for _ in 0..40 {
         world.tick(&[]);
@@ -311,7 +312,7 @@ fn raises_the_weapon_when_idle() {
 #[test]
 fn throws() {
     let (mut world, id) = standing(floor, 500);
-    world.tick(&[act(id, Act::Fuse(1000)), act(id, Act::Fire)]);
+    world.tick(&[act(id, Act::Choose(Weapon::Grenade)), act(id, Act::Fuse(1000)), act(id, Act::Fire)]);
     for _ in 0..9 {
         world.tick(&[]);
     }
@@ -347,7 +348,8 @@ fn full_power_fires() {
 fn a_grenade_bounces_off_a_standing_worm() {
     let (mut world, id) = standing(floor, 500);
     let angle = 0x4000;
-    world.tick(&[Input::Throw(Throw { at: at(450, 590), angle, power: 0x4000, fuse: 5000, bounce: 30 })]);
+    let throw = Throw { weapon: Weapon::Grenade, at: at(450, 590), angle, power: 0x4000, fuse: 5000, bounce: 30 };
+    world.tick(&[Input::Throw(throw)]);
     let turned = until(&mut world, 20, |w| w.bodies()[1].speed[0] < 0);
     assert_eq!((turned, world.bodies()[1].at[0] >> 16), (8, 492));
     assert_eq!((worm(&world, id).state, body(&world, id).at), (State::Standing, at(500, 593)));
@@ -376,7 +378,7 @@ fn the_same_input_gives_the_same_state() {
         for tick in 0..3000 {
             let id = ids[tick / 300 % 4];
             let key = match tick % 300 {
-                0 => vec![Input::Select(id)],
+                0 => vec![act(id, Act::Choose(Weapon::Grenade)), Input::Select(id)],
                 1..60 => vec![act(id, Act::Right)],
                 60 => vec![act(id, Act::Jump)],
                 130..140 => vec![act(id, Act::Up)],
@@ -391,4 +393,108 @@ fn the_same_input_gives_the_same_state() {
     let (a, b) = (run(), run());
     assert!(a.0.iter().any(|b| b.worm().is_some_and(|w| w.health < HEALTH)));
     assert_eq!(a, b);
+}
+
+fn missiles(world: &World) -> usize {
+    world.bodies().iter().filter(|b| b.worm().is_none()).count()
+}
+
+#[test]
+fn a_bazooka_bursts_on_a_worm_and_does_not_bump_it() {
+    let (mut hit, id) = standing(floor, 500);
+    let throw =
+        Throw { weapon: Weapon::Bazooka, at: at(450, 590), angle: 0x4000, power: 0x4000, fuse: 5000, bounce: 30 };
+    hit.tick(&[Input::Throw(throw)]);
+    let mut ticks = 1;
+    let center = loop {
+        ticks += 1;
+        // The burst is in the tick of the hit: until then it is on its way.
+        let x = body(&hit, hit.bodies()[1].id).at[0];
+        if let [Event::Explosion { at, size: 50, .. }] = hit.tick(&[])[..] {
+            assert!(at[0] > x && at[0] >> 16 == 493, "{at:?}");
+            break at;
+        }
+        assert!(ticks < 20);
+    };
+    assert_eq!(missiles(&hit), 0);
+    // As from the blast alone.
+    let (mut blasted, _) = standing(floor, 500);
+    for _ in 1..ticks {
+        blasted.tick(&[]);
+    }
+    blasted.tick(&[Input::Explode { at: center, size: 50 }]);
+    let [a, b] = [&hit, &blasted].map(|w| (body(w, id).at, body(w, id).speed, worm(w, id).state, worm(w, id).health));
+    assert_eq!(a, b);
+    assert!(a.3 < HEALTH);
+}
+
+/// Fires at once, with next to no power; the events of the shot's tick.
+fn fire(world: &mut World, id: u32) -> Vec<Event> {
+    world.tick(&[act(id, Act::Fire), act(id, Act::Release)]);
+    world.tick(&[])
+}
+
+#[test]
+fn a_bazooka_starts_14_px_ahead_and_not_in_something() {
+    for (aim, by) in [(0, [14, 0]), (64, [0, -14])] {
+        let (mut world, id) = standing(floor, 500);
+        for _ in 0..aim {
+            world.tick(&[act(id, Act::Up)]);
+        }
+        assert_eq!(fire(&mut world, id), []);
+        assert_eq!(world.bodies()[1].at, at(500 + by[0], 593 + by[1]));
+    }
+    let wall = |x: i32, y: i32| y >= 600 || x >= 512;
+    let (mut world, id) = standing(wall, 500);
+    assert_eq!((fire(&mut world, id).len(), missiles(&world)), (1, 0));
+    assert!(matches!(worm(&world, id).state, State::Tumbling | State::Flying) && worm(&world, id).health < HEALTH);
+    // Only land keeps a grenade from starting.
+    for (weapon, bursts) in [(Weapon::Bazooka, true), (Weapon::Grenade, false)] {
+        let (mut world, id) = standing(floor, 500);
+        world.spawn_worm(at(516, 550)).unwrap();
+        world.tick(&[act(id, Act::Choose(weapon))]);
+        assert_eq!((fire(&mut world, id).len(), missiles(&world)), (bursts as usize, !bursts as usize), "{weapon:?}");
+    }
+}
+
+#[test]
+fn choosing_raises_the_weapon_of_one_that_stands() {
+    let (mut world, id) = standing(floor, 500);
+    world.tick(&[Input::Select(id)]);
+    assert_eq!(worm(&world, id).weapon, Weapon::Bazooka);
+    for (weapon, raise, hold) in [(Weapon::Grenade, 0x145, 0x24c), (Weapon::Bazooka, 0x1c0, 0x219)] {
+        // Standing, then with the other in its hand.
+        world.tick(&[act(id, Act::Choose(weapon))]);
+        assert_eq!((worm(&world, id).state, worm(&world, id).anim.id), (State::Aiming, raise));
+        until(&mut world, 30, |w| worm(w, id).anim.id == hold);
+    }
+    walk(&mut world, id, 10);
+    world.tick(&[act(id, Act::Right), act(id, Act::Choose(Weapon::Grenade))]);
+    assert_eq!((worm(&world, id).state, worm(&world, id).weapon), (State::Walking, Weapon::Grenade));
+    world.tick(&[]);
+    assert_eq!(worm(&world, id).state, State::Standing);
+}
+
+#[test]
+fn the_launcher_stays_in_hand_after_the_shot() {
+    let (mut world, id) = standing(floor, 500);
+    for _ in 0..20 {
+        world.tick(&[act(id, Act::Up)]);
+    }
+    // Far from it.
+    world.tick(&[act(id, Act::Fire)]);
+    until(&mut world, 100, |w| missiles(w) == 1);
+    assert_eq!((worm(&world, id).state, worm(&world, id).anim.id), (State::Thrown, 0x219));
+    // No longer.
+    world.tick(&[]);
+    assert_eq!(worm(&world, id).state, State::Done);
+    world.tick(&[act(id, Act::Choose(Weapon::Grenade))]);
+    assert_eq!(worm(&world, id).weapon, Weapon::Bazooka);
+    let mut ids = Vec::new();
+    for _ in 0..60 {
+        world.tick(&[]);
+        ids.push(worm(&world, id).anim.id);
+    }
+    ids.dedup();
+    assert_eq!(ids, [0x219, 0x5c0, 0xc4]);
 }

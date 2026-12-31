@@ -14,6 +14,7 @@ use loader::font::Font;
 use loader::img::{self, Img};
 use physics::fixed::ONE;
 use physics::turn::Message;
+use physics::weapon::Weapon;
 
 use crate::land_view::{Controls, Shown};
 use crate::play::{self, TEAMS};
@@ -182,9 +183,23 @@ fn spawn(
     ));
 }
 
-/// 0x415a60.
-fn weapon(fuse: i32, bounce: i32) -> String {
-    format!("Grenade, {} Sec, {} Bounce", fuse / 1000, if bounce > 30 { "MAX" } else { "MIN" })
+pub fn name(weapon: Weapon) -> &'static str {
+    match weapon {
+        Weapon::Bazooka => "Bazooka",
+        Weapon::Grenade => "Grenade",
+    }
+}
+
+/// `fuse`, `bounce`: the worm's; only shown if the weapon takes them. 0x415a60.
+fn weapon(weapon: Weapon, fuse: i32, bounce: i32) -> String {
+    let mut text = name(weapon).to_string();
+    if weapon.row().fuse == 0 {
+        text += &format!(", {} Sec", fuse / 1000);
+    }
+    if weapon.row().bounce == 0 {
+        text += if bounce > 30 { ", MAX Bounce" } else { ", MIN Bounce" };
+    }
+    text
 }
 
 /// The window in the HUD's pixels.
@@ -235,7 +250,7 @@ pub fn line(
     };
     let (team, text) = match message {
         Message::Turn { team, .. } => (Some(team), format!("{}'s turn", NAMES[team])),
-        Message::Weapon { fuse, bounce } => (None, weapon(fuse, bounce)),
+        Message::Weapon { weapon: which, fuse, bounce } => (None, weapon(which, fuse, bounce)),
         Message::SuddenDeath => (None, "Sudden death!".into()),
         Message::Won(team) => (Some(team), format!("{} wins!", NAMES[team])),
         Message::Draw => (None, "Draw".into()),

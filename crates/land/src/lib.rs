@@ -1,4 +1,4 @@
-//! The destructible landscape (`PC_Landscape`, 0x492a70). Addresses are `w2.exe` functions (see `local/re`).
+//! The destructible landscape (`PC_Landscape`, 0x492a70). Addresses are `w2.exe` functions (see `scripts/re`).
 //!
 //! Deviations: the picture is RGBA, not indices into the engine's merged palette; `Landgen.exe` may also stamp
 //! platforms on a map with too few places for its 18 objects (0x4865f0), which is left out.

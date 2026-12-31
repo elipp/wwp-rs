@@ -1,6 +1,6 @@
 //! A map with worms on it. Arrows: walk, aim, Enter, Backspace: jump (again while crouching: back, backflip),
-//! Space: power, throw, 1..5: fuse, G: bounce, Tab: next worm (if the scheme lets it), W: put it at the cursor. Hold
-//! left and pull: throw from nowhere, E: explode at the cursor, [ ]: its size, N/P: map, T: theme, B: indestructible
+//! F1, F2: bazooka, grenade, Space: power, fire, 1..5: fuse, G: bounce, Tab: next worm (if the scheme lets it),
+//! W: put it at the cursor. Hold left and pull: throw from nowhere, E: explode at the cursor, [ ]: its size, N/P: map, T: theme, B: indestructible
 //! borders, R: new round,
 //! M: show the solid mask, right drag: pan, wheel: zoom.
 
@@ -300,11 +300,12 @@ fn title(maps: Res<Maps>, controls: Res<Controls>, arm: Res<play::Arm>, mut wind
     if maps.is_changed() || controls.is_changed() || arm.is_changed() {
         let name = |p: &Path| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let title = format!(
-            "wwp-rs: {} ({} of {}), {}, fuse {} s, bounce {} %, E: size {}",
+            "wwp-rs: {} ({} of {}), {}, {}, fuse {} s, bounce {} %, E: size {}",
             name(&maps.images[maps.image]),
             maps.image + 1,
             maps.images.len(),
             name(&maps.themes[maps.theme]),
+            hud::name(arm.weapon),
             arm.fuse,
             arm.bounce,
             controls.size,

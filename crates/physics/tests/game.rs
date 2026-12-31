@@ -9,8 +9,9 @@ use loader::img;
 use loader::theme::Theme;
 use physics::anim::INFOS;
 use physics::fixed::ONE;
-use physics::shape::{GRENADE, Shape, WORM};
+use physics::shape::{MISSILE, Shape, WORM};
 use physics::turn::{Game, Scheme};
+use physics::weapon::Weapon;
 use physics::world::{Input, World};
 use physics::worm::Act;
 
@@ -31,7 +32,7 @@ fn needs_game_shapes_are_cut() {
     let gfx = Archive::open(&game.join("data/Gfx/Gfx.dir")).unwrap();
     let shapes = Shape::cut(&img::parse(gfx.get("masks.img").unwrap()).unwrap());
     assert_eq!(shapes.len(), 10);
-    assert_eq!(shapes[GRENADE], Shape::full(7, 5, [3, 2]));
+    assert_eq!(shapes[MISSILE], Shape::full(7, 5, [3, 2]));
     let worm = &shapes[WORM];
     assert_eq!((worm.mask.width(), worm.mask.height(), worm.origin), (9, 16, [4, 9]));
     let rows: Vec<i32> = (0..16).map(|y| (0..9).filter(|&x| worm.mask.get(x, y)).count() as i32).collect();
@@ -99,6 +100,8 @@ fn needs_game_rounds_end() {
                     4 => acts.push(Act::JumpUp),
                     5 => acts.push(Act::Fire),
                     6..9 => acts.push(Act::Release),
+                    9 => acts.push(Act::Choose(Weapon::Bazooka)),
+                    10 => acts.push(Act::Choose(Weapon::Grenade)),
                     _ => {}
                 }
                 acts.push(held);

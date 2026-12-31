@@ -18,9 +18,10 @@ use land::Land;
 use physics::anim::{INFOS, REVERSED};
 use physics::body::{Body, Kind};
 use physics::fixed::{ONE, cos, mul, sin};
-use physics::grenade::Throw;
+use physics::missile::Throw;
 use physics::shape::{self, Shape};
 use physics::turn::{Game, Scheme};
+use physics::weapon::{Faces, Weapon};
 use physics::world::{Event, Input, World as Physics};
 use physics::worm::{Act, HEALTH, State, Worm};
 
@@ -28,7 +29,7 @@ use crate::land_view::{Controls, Shown};
 use crate::{hud, view, water};
 
 /// Indices in `mainspr.bnk`: the engine's ids less 2.
-const GRENADE: usize = 0x3c;
+const TRAIL: usize = 0x8c;
 const POW: usize = 0x25e;
 const BLAST: usize = 0x262;
 const FLASH: usize = 0x266;
@@ -40,6 +41,7 @@ const SIGHT: usize = 0;
 const ARROW: usize = 0x12;
 const POWER: usize = 0x275;
 /// In `water.bnk`.
+const SUNK_BAZOOKA: usize = 28;
 const SUNK_GRENADE: usize = 30;
 const SUNK_GRAVE: usize = 5;
 const GRAVES: usize = 6;
@@ -60,14 +62,18 @@ pub const TEAMS: usize = 2;
 pub const COLORS: [[u8; 4]; TEAMS] = [[255, 64, 64, 255], [96, 128, 255, 255]];
 /// As in `Play::held`.
 const ARROWS: [KeyCode; 4] = [KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::ArrowUp, KeyCode::ArrowDown];
+const WEAPONS: [(KeyCode, Weapon); 2] = [(KeyCode::F1, Weapon::Bazooka), (KeyCode::F2, Weapon::Grenade)];
 const FUSES: [KeyCode; 5] = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5];
 const WHITE: [u8; 4] = [255; 4];
+/// Of a puff's animation, a tick.
+const PUFF: i32 = 0x147a;
 const WORMS: i32 = 8;
 /// Dots at full power.
 const DOTS: i32 = 16;
 /// Ids of three sprites: level, uphill, downhill. 0x416090.
-const LEANING: [u32; 14] =
-    [0x94, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x1b7, 0x20d, 0x24c, 0x25b];
+const LEANING: [u32; 16] = [
+    0x94, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x1b7, 0x1c0, 0x20d, 0x219, 0x24c, 0x25b,
+];
 const WALK: u32 = 0x94;
 const FLY: u32 = 0xa0;
 /// Ids from here on are in `water.bnk`.
@@ -146,8 +152,9 @@ impl Reel {
 #[derive(Resource)]
 pub struct Art {
     pub shapes: Vec<Shape>,
-    grenade: Reel,
-    sunk: Reel,
+    /// In flight, in water.
+    missiles: HashMap<Weapon, [Reel; 2]>,
+    trail: Reel,
     pow: Vec<Reel>,
     blast: Vec<Reel>,
     flash: Vec<Reel>,
@@ -169,6 +176,7 @@ pub struct Art {
 /// What the next throw is like: as the active worm has it.
 #[derive(Resource, Clone, PartialEq)]
 pub struct Arm {
+    pub weapon: Weapon,
     /// s.
     pub fuse: i32,
     pub bounce: i32,
@@ -247,7 +255,7 @@ pub fn focus(game: &Game) -> Option<Vec2> {
     let dying = |b: &&Body| b.worm().is_some_and(|w| w.state == State::Dying);
     let body = bodies
         .iter()
-        .rfind(|b| matches!(b.kind, Kind::Grenade(_)))
+        .rfind(|b| matches!(b.kind, Kind::Missile(_)))
         .or_else(|| bodies.iter().find(dying))
         .or(active.filter(|b| b.moving()))
         .or_else(|| bodies.iter().find(|b| b.moving()))
@@ -296,7 +304,27 @@ struct Effect {
     speed: Vec2,
     phase: i32,
     step: i32,
-    smoke: bool,
+    kind: Kinds,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kinds {
+    Flash,
+    /// Of a blast.
+    Smoke,
+    /// Of a missile.
+    Trail,
+}
+
+impl Kinds {
+    fn z(self) -> f32 {
+        match self {
+            Kinds::Flash => 2.5,
+            Kinds::Smoke => 2.0,
+            // Behind the bodies.
+            Kinds::Trail => 0.9,
+        }
+    }
 }
 
 /// Visual only, not the world's. 0x4325e0.
@@ -325,7 +353,7 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
         let files = Banks { shapes, main, water, fonts, teams };
         app.add_plugins((hud::plugin(hud), water::plugin(waves)));
         app.insert_resource(Time::<Fixed>::from_hz(50.0))
-            .insert_resource(Arm { fuse: 3, bounce: 30 })
+            .insert_resource(Arm { weapon: Weapon::Bazooka, fuse: 3, bounce: 30 })
             .init_resource::<Dice>()
             .add_systems(Startup, move |mut commands: Commands, mut images: ResMut<Assets<Image>>| {
                 commands.insert_resource(art(&files, &mut images));
@@ -344,8 +372,8 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
                 RunFixedMainLoop,
                 aim.in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop).run_if(resource_exists::<Shown>),
             )
-            // `effects` is the only one to despawn `Effect`s, and only `happen` (in `Update`) spawns them.
-            .add_systems(FixedUpdate, (tick.run_if(resource_exists::<Shown>), effects).chain());
+            // `effects` is the only one to despawn `Effect`s; `trail` spawns them before it, `happen` in `Update`.
+            .add_systems(FixedUpdate, ((tick, trail).chain().run_if(resource_exists::<Shown>), effects).chain());
         // `happen` and `sync` are in `land_view`'s chain.
     }
 }
@@ -364,8 +392,15 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         (from..from + count).map(|i| Reel::new(&files.main, i, images)).collect()
     };
     let (pow, blast, flash, smoke) = (reels(POW, 4), reels(BLAST, 4), reels(FLASH, 4), reels(SMOKE, 3));
-    let grenade = Reel::new(&files.main, GRENADE, images);
-    let sunk = Reel::new(&files.water, SUNK_GRENADE, images);
+    let missiles = Weapon::ALL.map(|weapon| {
+        let sunk = match weapon {
+            Weapon::Bazooka => SUNK_BAZOOKA,
+            Weapon::Grenade => SUNK_GRENADE,
+        };
+        let flying = Reel::new(&files.main, weapon.row().sprite - 2, images);
+        (weapon, [flying, Reel::new(&files.water, sunk, images)])
+    });
+    let trail = Reel::new(&files.main, TRAIL, images);
     let [white, red] = &files.fonts;
     let labels = [(white, WHITE), (red, WHITE), (red, RED)]
         .map(|(font, border)| (b'1'..=b'5').map(|digit| images.add(label(font, &[digit], border))).collect());
@@ -395,8 +430,8 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     let power = Reel::new(&files.main, POWER, images);
     Art {
         shapes: files.shapes.clone(),
-        grenade,
-        sunk,
+        missiles: missiles.into(),
+        trail,
         pow,
         blast,
         flash,
@@ -451,6 +486,11 @@ fn aim(
     mut arm: ResMut<Arm>,
     mut play: ResMut<Play>,
 ) {
+    for (key, weapon) in WEAPONS {
+        if keys.just_pressed(key) {
+            arm.weapon = weapon;
+        }
+    }
     for (i, key) in FUSES.into_iter().enumerate() {
         if keys.just_pressed(key) {
             arm.fuse = i as i32 + 1;
@@ -491,6 +531,9 @@ fn command(
         controls.follow = true;
     }
     let mut acts = Vec::new();
+    if keys.any_just_pressed(WEAPONS.map(|w| w.0)) {
+        acts.push(Act::Choose(arm.weapon));
+    }
     if keys.any_just_pressed(FUSES) {
         acts.push(Act::Fuse(arm.fuse * 1000));
     }
@@ -536,6 +579,7 @@ fn tick(mut arm: ResMut<Arm>, mut shown: ResMut<Shown>, mut play: ResMut<Play>, 
         if charge.released || charge.power == ONE {
             let way = charge.to - charge.from;
             play.inputs.push(Input::Throw(Throw {
+                weapon: arm.weapon,
                 at: to_game(charge.from),
                 // (atan2(0, 0) = 0: up.)
                 angle: (way.x.atan2(way.y) / std::f32::consts::TAU * 65536.0) as i32,
@@ -562,12 +606,39 @@ fn tick(mut arm: ResMut<Arm>, mut shown: ResMut<Shown>, mut play: ResMut<Play>, 
     wind.follow(shown.game.world.wind);
     let id = shown.game.active().map(|a| a.worm);
     if let Some(worm) = shown.game.world.bodies().iter().find(|b| Some(b.id) == id).and_then(Body::worm) {
-        arm.set_if_neq(Arm { fuse: worm.fuse / 1000, bounce: worm.bounce });
+        arm.set_if_neq(Arm { weapon: worm.weapon, fuse: worm.fuse / 1000, bounce: worm.bounce });
     }
     for body in shown.game.world.bodies() {
         if let Some(worm) = body.worm() {
             let new = Gauge { health: worm.shown * ONE, sight: 0, aim: worm.aim };
             play.gauges.entry(body.id).or_insert(new).follow(worm);
+        }
+    }
+}
+
+/// Puffs of the missiles in air: they keep only a position, never the missile. 0x41433e.
+fn trail(mut commands: Commands, art: Res<Art>, shown: Res<Shown>, play: Res<Play>, mut dice: ResMut<Dice>) {
+    let world = &shown.game.world;
+    let tick = world.ticks();
+    for body in world.bodies() {
+        let Kind::Missile(missile) = &body.kind else { continue };
+        // One that was fired in this tick has had no update yet.
+        let new = !play.before.iter().any(|b| b.0 == body.id);
+        if new || body.in_water || body.at[1] >> 16 >= world.water {
+            continue;
+        }
+        let rate = missile.weapon.row().trail;
+        for _ in (tick - 1) * rate / 25..tick * rate / 25 {
+            let effect = Effect {
+                reel: art.trail.clone(),
+                at: Vec2::new(body.at[0] as f32, body.at[1] as f32) / 65536.0,
+                speed: Vec2::new(dice.jitter(), dice.jitter()),
+                // A tick later: `sync` draws the missile between its last two places, it is not here yet.
+                phase: -PUFF,
+                step: PUFF,
+                kind: Kinds::Trail,
+            };
+            commands.spawn((Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden, effect));
         }
     }
 }
@@ -601,7 +672,9 @@ pub fn happen(
 
 /// 0x43fea0, kind 1.
 fn blast(art: &Art, dice: &mut Dice, at: Vec2, size: i32) -> Vec<Effect> {
-    let still = |reel: &Reel, step| Effect { reel: reel.clone(), at, speed: Vec2::ZERO, phase: 0, step, smoke: false };
+    let still = |reel: &Reel, step| {
+        Effect { reel: reel.clone(), at, speed: Vec2::ZERO, phase: 0, step, kind: Kinds::Flash }
+    };
     let mut effects = Vec::new();
     let puff = match size {
         ..30 => 0,
@@ -617,7 +690,7 @@ fn blast(art: &Art, dice: &mut Dice, at: Vec2, size: i32) -> Vec<Effect> {
                 at: at + way * out as f32,
                 speed: way * speed as f32,
                 step: step + dice.roll() / 100,
-                smoke: true,
+                kind: Kinds::Smoke,
                 ..still(&art.smoke[puff], 0)
             });
         }
@@ -648,19 +721,23 @@ fn effects(
             commands.entity(entity).despawn();
             continue;
         }
+        // Not yet.
+        if effect.phase < 0 {
+            effect.phase += effect.step;
+            continue;
+        }
         let frame = effect.reel.at(effect.phase);
         visibility.set_if_neq(if frame.is_some() { Visibility::Inherited } else { Visibility::Hidden });
         if let Some(Frame { image, offset, .. }) = frame {
             sprite.image = image.clone();
             let at = effect.at.floor();
-            // Flashes over smoke.
-            transform.translation = Vec3::new(at.x + offset.x, offset.y - at.y, if effect.smoke { 2.0 } else { 2.5 });
+            transform.translation = Vec3::new(at.x + offset.x, offset.y - at.y, effect.kind.z());
         }
         effect.phase += effect.step;
-        if effect.smoke {
+        let speed = effect.speed;
+        effect.at += speed;
+        if effect.kind == Kinds::Smoke {
             // 0x44d6a0: rises.
-            let speed = effect.speed;
-            effect.at += speed;
             let push = Vec2::new(dice.jitter(), dice.jitter() - 0.15);
             effect.speed = (speed + push) * 0.95;
         }
@@ -735,8 +812,20 @@ pub fn sync(
                 let reel = art.graves[body.in_water as usize].get(grave.look as usize - 1);
                 (reel.and_then(|r| r.at(grave.phase)), false, None)
             }
-            _ if body.in_water => (art.sunk.at(0), false, None),
-            _ => (art.grenade.at(angle), false, None),
+            Kind::Missile(missile) => {
+                let [flying, sunk] = &art.missiles[&missile.weapon];
+                let frame = match missile.weapon.row().faces {
+                    _ if body.in_water => sunk.at(0),
+                    Faces::Angle => flying.at(angle),
+                    // 0: up, clockwise. 0x411510.
+                    Faces::Flight => {
+                        let [vx, vy] = body.speed.map(|v| v as f32);
+                        flying.at((vx.atan2(-vy) / std::f32::consts::TAU * 65536.0) as i32)
+                    }
+                };
+                (frame, false, None)
+            }
+            Kind::Plain => (None, false, None),
         };
         let (image, offset) =
             frame.map(|f| (f.image.clone(), if flip { f.mirrored } else { f.offset })).unwrap_or_default();
@@ -778,9 +867,9 @@ pub fn sync(
                 at = Vec2::new(-(width / 2.0).floor(), up.floor() + 8.0);
                 Some(image)
             }),
-            Some(Body { kind: Kind::Grenade(g), in_water: false, .. }) => {
-                let kind = if g.fuse >= 3000 { 0 } else { 1 + (ticks / 25 & 1) as usize };
-                ((g.fuse + 999) / 1000 - 1).try_into().ok().and_then(|i: usize| art.labels[kind].get(i))
+            Some(Body { kind: Kind::Missile(m), in_water: false, .. }) if m.fuse < m.weapon.row().countdown => {
+                let kind = if m.fuse >= 3000 { 0 } else { 1 + (ticks / 25 & 1) as usize };
+                ((m.fuse + 999) / 1000 - 1).try_into().ok().and_then(|i: usize| art.labels[kind].get(i))
             }
             Some(Body { kind: Kind::Worm(worm), in_water: false, .. }) => {
                 let shown = play.gauges.get(&looks.body).map_or(worm.shown, |g| g.health >> 16);
@@ -905,8 +994,8 @@ mod tests {
         &app.world().resource::<Shown>().game.world
     }
 
-    fn grenades(app: &App) -> usize {
-        physics(app).bodies().iter().filter(|b| matches!(b.kind, Kind::Grenade(_))).count()
+    fn missiles(app: &App) -> usize {
+        physics(app).bodies().iter().filter(|b| matches!(b.kind, Kind::Missile(_))).count()
     }
 
     /// The entities are those of the bodies.
@@ -924,19 +1013,20 @@ mod tests {
         let Some((mut app, window)) = app() else { return };
         let app = &mut app;
 
+        key(app, window, KeyCode::F2);
         click(app, window, ButtonState::Pressed);
         updates(app, 10);
-        assert_eq!((grenades(app), app.world().resource::<Play>().charge.is_some()), (0, true));
+        assert_eq!((missiles(app), app.world().resource::<Play>().charge.is_some()), (0, true));
         click(app, window, ButtonState::Released);
         updates(app, 2);
-        assert_eq!(grenades(app), 1);
+        assert_eq!(missiles(app), 1);
         assert_synced(app);
         let mut effects = 0;
         for _ in 0..160 {
             app.update();
             effects = effects.max(count::<Effect>(app));
         }
-        assert_eq!(grenades(app), 0);
+        assert_eq!(missiles(app), 0);
         assert_synced(app);
         // Size 50: two rings of 8 puffs, blast, flash, pow.
         assert_eq!(effects, 19);
@@ -944,15 +1034,16 @@ mod tests {
         assert_eq!(count::<Effect>(app), 0);
 
         // The map changes while one flies and another explodes.
+        key(app, window, KeyCode::F2);
         click(app, window, ButtonState::Pressed);
         app.update();
         click(app, window, ButtonState::Released);
         app.update();
         key(app, window, KeyCode::KeyE);
-        assert_eq!(grenades(app), 1);
+        assert_eq!(missiles(app), 1);
         key(app, window, KeyCode::KeyN);
         app.update();
-        assert_eq!(grenades(app), 0);
+        assert_eq!(missiles(app), 0);
         assert_synced(app);
         updates(app, 100);
         assert_eq!(count::<Effect>(app), 0);
@@ -987,10 +1078,11 @@ mod tests {
             app.update();
         }
         let first = selected(app).id;
+        key(app, window, KeyCode::F2);
         for (code, fuse, bounce) in [(KeyCode::Digit5, 5000, 30), (KeyCode::KeyG, 5000, 60)] {
             key(app, window, code);
             updates(app, 3);
-            assert_eq!(game(app).text().unwrap().0, Message::Weapon { fuse, bounce });
+            assert_eq!(game(app).text().unwrap().0, Message::Weapon { weapon: Weapon::Grenade, fuse, bounce });
             assert!(line(app));
         }
         updates(app, 60);
@@ -1001,7 +1093,7 @@ mod tests {
         press(app, window, KeyCode::Space, ButtonState::Released);
         updates(app, 4);
         let fuse = physics(app).bodies().iter().find_map(|b| match &b.kind {
-            Kind::Grenade(g) => Some(g.fuse),
+            Kind::Missile(g) => Some(g.fuse),
             _ => None,
         });
         assert!((4800..=5000).contains(&fuse.unwrap()));
@@ -1012,7 +1104,60 @@ mod tests {
             }
         }
         let arm = app.world().resource::<Arm>();
-        assert_eq!((arm.fuse, arm.bounce), (3, 30));
+        assert_eq!((arm.weapon, arm.fuse, arm.bounce), (Weapon::Bazooka, 3, 30));
+    }
+
+    #[test]
+    fn needs_game_a_bazooka_is_chosen_and_leaves_a_trail() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        let puffs = |app: &mut App| {
+            let mut query = app.world_mut().query::<&Effect>();
+            query.iter(app.world()).filter(|e| e.kind == Kinds::Trail).count()
+        };
+        while game(app).active().is_none() {
+            app.update();
+        }
+        for (code, weapon) in [(KeyCode::F2, Weapon::Grenade), (KeyCode::F1, Weapon::Bazooka)] {
+            key(app, window, code);
+            updates(app, 2);
+            assert_eq!((selected(app).worm().unwrap().weapon, state(app)), (weapon, State::Aiming));
+            assert_eq!(app.world().resource::<Arm>().weapon, weapon);
+            assert!(matches!(game(app).text(), Some((Message::Weapon { weapon: w, .. }, _)) if w == weapon));
+        }
+        press(app, window, KeyCode::ArrowUp, ButtonState::Pressed);
+        // Straight up and down again: there is a cliff beside it, and the sea.
+        app.world_mut().resource_mut::<Shown>().game.world.wind = 0;
+        updates(app, 64);
+        press(app, window, KeyCode::ArrowUp, ButtonState::Released);
+        press(app, window, KeyCode::Space, ButtonState::Pressed);
+        updates(app, 30);
+        press(app, window, KeyCode::Space, ButtonState::Released);
+        while missiles(app) == 0 {
+            assert_eq!(puffs(app), 0);
+            app.update();
+        }
+        let (mut most, mut ticks) = (0, 0);
+        while missiles(app) == 1 {
+            let from = physics(app).bodies().last().unwrap().at;
+            app.update();
+            // Those that show for the first time are where the missile is drawn from, not ahead of it.
+            let mut query = app.world_mut().query::<(&Effect, &Visibility)>();
+            for (e, v) in query.iter(app.world()).filter(|(e, _)| e.kind == Kinds::Trail && e.phase <= PUFF) {
+                let at = Vec2::new(from[0] as f32, from[1] as f32) / 65536.0;
+                assert_eq!(*v != Visibility::Hidden, e.phase == PUFF);
+                assert!(e.phase < PUFF || (e.at - at).abs().max_element() <= 0.51, "{} {at}", e.at);
+            }
+            assert_synced(app);
+            most = most.max(puffs(app));
+            ticks += 1;
+            assert!(ticks < 460);
+        }
+        assert!(ticks > 14 && (24..=28).contains(&most), "{ticks} {most}");
+        updates(app, 12);
+        assert!(puffs(app) > 0);
+        updates(app, 1);
+        assert_eq!(puffs(app), 0);
     }
 
     #[test]
@@ -1052,6 +1197,7 @@ mod tests {
         // The crosshair, and the arrow of one that was not told anything yet.
         let arrow = !game(app).acted() as usize;
         assert_eq!((state(app), hud(app)), (State::Aiming, 1 + arrow));
+        key(app, window, KeyCode::F2);
         press(app, window, KeyCode::Space, ButtonState::Pressed);
         updates(app, 20);
         assert_eq!(state(app), State::Charging);
@@ -1059,13 +1205,13 @@ mod tests {
         assert!((4..=6).contains(&hud(app)), "{}", hud(app));
         press(app, window, KeyCode::Space, ButtonState::Released);
         updates(app, 4);
-        assert_eq!(grenades(app), 1);
+        assert_eq!(missiles(app), 1);
         assert_synced(app);
 
         // In flight.
         key(app, window, KeyCode::KeyN);
         updates(app, 2);
-        assert_eq!((grenades(app), physics(app).bodies().len()), (0, WORMS as usize));
+        assert_eq!((missiles(app), physics(app).bodies().len()), (0, WORMS as usize));
         assert_synced(app);
     }
 

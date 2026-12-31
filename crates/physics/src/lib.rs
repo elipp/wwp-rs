@@ -1,11 +1,12 @@
-//! What moves on the land, exact in 16.16 at 50 ticks a second. Addresses are `w2.exe` functions (see `local/re`).
+//! What moves on the land, exact in 16.16 at 50 ticks a second. Addresses are `w2.exe` functions (see `scripts/re`).
 //! No looks in here; the logic random is part of the state, so its calls are kept even where the result is unused.
 
 pub mod anim;
 pub mod body;
 pub mod fixed;
-pub mod grenade;
+pub mod missile;
 pub mod shape;
 pub mod turn;
+pub mod weapon;
 pub mod world;
 pub mod worm;

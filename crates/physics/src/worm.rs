@@ -1,11 +1,12 @@
 //! `Task_Worm` (0x4191a0, update 0x41a3f0). Offsets are the original's. No ropes or tools.
 //! Not all logic randoms are taken: idle fidgets (0x417500) are missing.
 
-use crate::anim::{Queue, REVERSED};
+use crate::anim::Queue;
 use crate::body::{Body, Kind, Side, WATER, layer};
 use crate::fixed::{ONE, cos, div, mul, sin};
-use crate::grenade::thrown;
+use crate::missile::thrown;
 use crate::shape;
+use crate::weapon::Weapon;
 use crate::world::{Climb, Other, World};
 
 /// Layers 1, 2, 6, 7, 8, 9, 15 and water.
@@ -49,15 +50,11 @@ mod anim {
     pub const STUCK: [u32; 2] = [0x12f, 0x130];
     pub const GET_UP: u32 = 0x133;
     pub const GET_UP_HURT: u32 = 0x136;
-    pub const RAISE: u32 = 0x145;
-    pub const LOWER_EMPTY: u32 = 0x1b7;
     pub const DIE: u32 = 0x206;
     pub const RISE: u32 = 0x208;
     pub const SINK: u32 = 0x209;
     pub const FALL: u32 = 0x20a;
     pub const SLIDE: u32 = 0x20d;
-    pub const HOLD: u32 = 0x24c;
-    pub const THROWN: u32 = 0x25b;
     pub const DROWN: u32 = 0x28d;
 }
 
@@ -136,6 +133,8 @@ pub enum Act {
     JumpUp,
     Fire,
     Release,
+    /// 0x34.
+    Choose(Weapon),
     /// ms.
     Fuse(i32),
     /// Percent.
@@ -182,6 +181,8 @@ pub struct Worm {
     jump: Jump,
     /// It is its turn. +0x104.
     pub selected: bool,
+    /// +0x17c.
+    pub weapon: Weapon,
     /// ms.
     pub fuse: i32,
     pub bounce: i32,
@@ -207,7 +208,7 @@ pub struct Worm {
 }
 
 impl Worm {
-    /// Its weapon's fuse and bounce can be changed: until the shot. (+0x358, +0x2e0.)
+    /// The weapon, its fuse and bounce can be changed: until the shot. (+0x358, +0x2e0, +0x298.)
     pub(crate) fn sets(&self) -> bool {
         self.armed && !matches!(self.state, State::Thrown | State::Done)
     }
@@ -256,18 +257,19 @@ impl Worm {
     fn raise(&mut self, from: State) {
         self.power = 0;
         if from != State::Done {
+            let hand = &self.weapon.row().hand;
             self.anim.clear();
             if from == State::Standing {
-                self.anim.push(anim::RAISE);
+                self.anim.push(hand.raise);
             }
-            self.anim.push_at(anim::HOLD, 0x8000);
+            self.anim.push_at(hand.hold, 0x8000);
         }
     }
 
     /// 0x41ea90.
     fn follow_aim(&mut self) {
         // (+0x27c.) `stand` levels it to put it away.
-        if self.anim.id == anim::HOLD && self.state != State::Standing {
+        if self.anim.id == self.weapon.row().hand.hold && self.state != State::Standing {
             let phase = self.anim.phase;
             let near = (phase - self.aim).abs() <= 0x16b;
             self.anim.set_phase(if near { self.aim } else { mul(0x4ccc, self.aim) + mul(0xb333, phase) });
@@ -278,13 +280,13 @@ impl Worm {
     fn stand(&mut self) {
         let id = if self.health < 30 { anim::STAND_WEAK } else { anim::STAND };
         let phase = self.anim.phase;
-        let after = match self.anim.id {
-            now if now == id => return,
-            anim::HOLD => anim::RAISE | REVERSED,
-            anim::THROWN => anim::LOWER_EMPTY,
-            anim::LOWER_EMPTY | LOWER if phase < ONE => return,
-            _ => id,
-        };
+        let now = self.anim.id;
+        // (It may hold another one than it has now.)
+        let mut hands = Weapon::ALL.iter().map(|w| &w.row().hand);
+        if now == id || phase < ONE && hands.clone().any(|h| h.lowers(now)) {
+            return;
+        }
+        let after = hands.find_map(|h| h.lower(now)).unwrap_or(id);
         if after == id || phase == 0x8000 {
             self.anim.clear();
             self.anim.push(after);
@@ -300,8 +302,6 @@ impl Worm {
         }
     }
 }
-
-const LOWER: u32 = anim::RAISE | REVERSED;
 
 /// Speed. 0x41a3f0, case 0x14.
 fn impulse(jump: Jump, facing: i32) -> [i32; 2] {
@@ -343,6 +343,7 @@ impl World {
             phase: 0,
             jump: Jump::Forward,
             selected: false,
+            weapon: Weapon::Bazooka,
             fuse: 3000,
             bounce: 30,
             held: [false; 4],
@@ -428,17 +429,21 @@ impl World {
             // 0x420c60.
             State::Firing => {
                 worm.countdown = 1;
-                if worm.anim.id == anim::HOLD {
+                let hold = worm.weapon.row().hand.hold;
+                if worm.anim.id == hold {
                     worm.anim.set_phase(worm.aim);
                 } else {
                     worm.anim.clear();
-                    worm.anim.push_at(anim::HOLD, worm.aim);
+                    worm.anim.push_at(hold, worm.aim);
                 }
             }
             // 0x41cfd0.
             State::Thrown => {
-                worm.countdown = 5;
-                worm.anim.push_at(anim::THROWN, phase);
+                let hand = &worm.weapon.row().hand;
+                worm.countdown = hand.wait;
+                if let Some([shot, _]) = hand.shot {
+                    worm.anim.push_at(shot, phase);
+                }
             }
             State::GettingUp => {
                 worm.measure = true;
@@ -549,6 +554,18 @@ impl World {
             Act::Release => {
                 if state == State::Charging {
                     self.set_state(i, State::Firing);
+                }
+            }
+            // 0x41e100.
+            Act::Choose(weapon) => {
+                if worm.sets() && worm.control {
+                    worm.weapon = weapon;
+                    if worm.selected && matches!(state, State::Standing | State::Aiming) {
+                        if state == State::Aiming {
+                            self.set_state(i, State::Standing);
+                        }
+                        self.set_state(i, State::Aiming);
+                    }
                 }
             }
             Act::Fuse(ms) if worm.sets() => worm.fuse = ms,
@@ -738,7 +755,10 @@ impl World {
                 worm.countdown -= 1;
                 if worm.countdown < 0 {
                     self.fire(i);
-                    self.set_state(i, State::Thrown);
+                    // Unless its own burst at once.
+                    if self.worm(i).state == State::Firing {
+                        self.set_state(i, State::Thrown);
+                    }
                 }
             }
             State::Thrown => {
@@ -787,8 +807,11 @@ impl World {
         self.random();
         let at = self.bodies[i].at;
         let worm = self.worm(i);
-        let grenade = thrown(at, worm.direction(worm.aim), worm.power, worm.fuse, worm.bounce, Some(worm.team));
-        self.launch(grenade);
+        let (weapon, direction) = (worm.weapon, worm.direction(worm.aim));
+        let ahead = weapon.row().ahead;
+        let start = [at[0] + direction[0] * ahead, at[1] + direction[1] * ahead];
+        let missile = thrown(weapon, start, direction, worm.power, worm.fuse, worm.bounce, Some(worm.team));
+        self.launch(missile, weapon);
     }
 
     /// Which of three sprites; looks only.
@@ -838,10 +861,7 @@ impl World {
     pub(crate) fn worm_hits(&mut self, i: usize, other: Other, side: Side) {
         let Body { at: [x, y], speed: [vx, vy], .. } = self.bodies[i];
         let (ax, ay) = (vx.abs(), vy.abs());
-        let layer = match other {
-            Other::Land => layer::LAND,
-            Other::Body(j) => self.bodies[j].layer,
-        };
+        let layer = self.layer(other);
         let worm = self.worm(i);
         match worm.state {
             State::Jumping | State::Falling => {

@@ -4,8 +4,8 @@ use land::{Land, Rect};
 
 use crate::body::{Body, Grave, Kind, POINT, Side, WATER, layer, travel};
 use crate::fixed::{ONE, div, mul, normalize, random};
-use crate::grenade::Throw;
-use crate::shape::{GRENADE, Shape};
+use crate::missile::Throw;
+use crate::shape::{MISSILE, Shape};
 use crate::worm::{Act, FALL_DAMAGE, State};
 
 pub const GRAVITY: i32 = 0x3d70;
@@ -183,7 +183,7 @@ impl World {
             push: ONE / 2,
             at,
             speed: [0, -2 * ONE],
-            ..Body::new(layer::GRAVE, GRENADE)
+            ..Body::new(layer::GRAVE, MISSILE)
         });
     }
 
@@ -247,8 +247,8 @@ impl World {
         }
         // The missiles' parent comes before the teams (0x44a270, 0x44a830), so what a worm throws starts a tick later.
         for i in 0..self.bodies.len() {
-            if let Kind::Grenade(_) = self.bodies[i].kind {
-                self.update_grenade(i);
+            if let Kind::Missile(_) = self.bodies[i].kind {
+                self.update_missile(i);
             }
         }
         for i in 0..self.bodies.len() {
@@ -402,6 +402,18 @@ impl World {
 
     /// Body `i` ran into `other`. 0x40a910.
     pub(crate) fn meet(&mut self, i: usize, other: Other, side: Side) {
+        let layer = self.layer(other);
+        // 0x412c50.
+        if let Kind::Missile(missile) = &mut self.bodies[i].kind {
+            if missile.weapon.row().triggers & 1 << layer != 0 {
+                missile.burst = true;
+                return;
+            }
+            if side == Side::Down {
+                // Whether it hops (row +0xb8: the sides, 8 = down; +0xbc: the odds, 0 here).
+                self.random();
+            }
+        }
         if let Other::Body(j) = other {
             let dealt = match self.bodies[j].kind {
                 Kind::Worm(_) => self.worm_is_hit(j, i, side),
@@ -414,6 +426,13 @@ impl World {
         self.bounce(i, side);
         if let Other::Body(j) = other {
             self.bodies[j].settle();
+        }
+    }
+
+    pub(crate) fn layer(&self, other: Other) -> u32 {
+        match other {
+            Other::Land => layer::LAND,
+            Other::Body(j) => self.bodies[j].layer,
         }
     }
 
