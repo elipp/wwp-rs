@@ -53,8 +53,9 @@ pub struct Grow {
     facing: i32,
 }
 
-fn ease(from: i32, to: i32, least: i32) -> i32 {
-    let step = mul(to - from, 0x1999).abs().max(least);
+/// By a part of the rest.
+pub fn ease(from: i32, to: i32, part: i32, least: i32) -> i32 {
+    let step = mul(to - from, part).abs().max(least);
     from + (to - from).clamp(-step, step)
 }
 
@@ -65,13 +66,13 @@ impl Grow {
 
     /// 0x41a3f0, 0x4152b0.
     pub fn follow(&mut self, worm: &Worm) {
-        self.facing = ease(self.facing, worm.facing * ONE, 0x28f);
+        self.facing = ease(self.facing, worm.facing * ONE, 0x1999, 0x28f);
         let weapon = worm.shows_weapon().then_some(worm.weapon);
         if self.weapon != weapon {
             (self.weapon, self.scale) = (weapon, 0);
         }
         if weapon.is_some() {
-            self.scale = ease(self.scale, ONE, 0x1999);
+            self.scale = ease(self.scale, ONE, 0x1999, 0x1999);
         }
     }
 }

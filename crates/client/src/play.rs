@@ -26,7 +26,7 @@ use physics::worm::{Act, State, Worm};
 use crate::land_view::{Controls, Shown};
 use crate::setup::{Color, MAX_TEAMS};
 use crate::ui::{Face, Fonts, Labels, WHITE};
-use crate::weapon_box::{self, Grow};
+use crate::weapon_box::{self, Grow, ease};
 use crate::weapon_panel::{self, Panel};
 use crate::{hud, rope, ui, view, water};
 
@@ -78,6 +78,10 @@ const NAME_UP: f32 = 50.0;
 /// On the name.
 const TEAM_UP: f32 = 66.0;
 const ARROW_UP: f32 = 80.0;
+/// What slides away ends this far above the map's top.
+const SLIDE_TOP: f32 = 384.0;
+/// Ticks without a command until it is back.
+const SLIDE_IDLE: i32 = 500;
 /// A damage number's center above the worm, and how far it rises in the first half of its time. 0x415870.
 const NUMBER_UP: f32 = 59.0;
 const NUMBER_RISE: f32 = 55.0;
@@ -281,9 +285,89 @@ struct Gauge {
     /// +0x284.
     aim: i32,
     grow: Grow,
+    /// +0x368.
+    labels: Slide,
+    /// +0x360.
+    arrow: Slide,
+    selected: bool,
+    /// +0x170.
+    idle: i32,
+    /// +0x37c.
+    tags: Tags,
+}
+
+/// 1.0: at the worm, 0: away over the map's top.
+struct Slide {
+    before: i32,
+    now: i32,
+    to: i32,
+}
+
+impl Slide {
+    fn at(now: i32) -> Self {
+        Self { before: now, now, to: now }
+    }
+
+    /// 0x414ce0, 0x414c40.
+    fn step(&mut self) {
+        self.before = self.now;
+        self.now = ease(self.now, self.to, 0xccc, 0x20c);
+    }
+
+    /// Px up from its place by a worm at `y`, world. None: away.
+    fn up(&self, y: f32, part: f32) -> Option<f32> {
+        let now = self.before as f32 + (self.now - self.before) as f32 * part;
+        (now > 0.0).then(|| (SLIDE_TOP - y) * (1.0 - now / 65536.0))
+    }
 }
 
 impl Gauge {
+    fn new(worm: &Worm, tags: Tags) -> Self {
+        Self {
+            health: worm.shown * ONE,
+            sight: 0,
+            aim: worm.aim,
+            grow: Grow::new(worm),
+            labels: Slide::at(ONE),
+            arrow: Slide::at(0),
+            selected: false,
+            idle: 0,
+            tags,
+        }
+    }
+
+    /// `told`: it got a command in this tick. 0x41b310, 0x415ee0.
+    fn slide(&mut self, body: &Body, worm: &Worm, told: bool, tags: Tags) {
+        if worm.selected && !self.selected {
+            (self.labels, self.arrow, self.idle) = (Slide::at(ONE), Slide::at(ONE), 0);
+        } else if !worm.selected && self.selected {
+            (self.labels.to, self.arrow.to) = (ONE, 0);
+        }
+        self.selected = worm.selected;
+        if told {
+            (self.labels.to, self.arrow.to, self.idle) = (0, 0, 0);
+        }
+        self.labels.step();
+        self.arrow.step();
+        if !worm.selected {
+            return;
+        }
+        if worm.shows_weapon() {
+            self.labels.to = 0;
+        }
+        if worm.control && worm.armed && !body.moving() {
+            self.idle += 1;
+        }
+        let idle = self.idle >= SLIDE_IDLE;
+        if idle || self.tags != tags {
+            (self.labels.to, self.arrow.to) = (ONE, ONE);
+        }
+        if idle {
+            self.idle = 0;
+        }
+        self.tags = tags;
+    }
+
     /// 0x417170, 0x41ea90.
     fn follow(&mut self, worm: &Worm) {
         let health = worm.shown * ONE;
@@ -681,6 +765,21 @@ fn tick(mut arm: ResMut<Arm>, mut shown: ResMut<Shown>, mut play: ResMut<Play>, 
             play.inputs.push(Input::Worm { id: active.worm, act });
         }
     }
+    // Not letting go of Fire, and no aiming once the shot is out. 0x41b4fd.
+    let told = shown.game.active().map(|a| a.worm).filter(|&id| {
+        let worm = shown.game.world.bodies().iter().find(|b| b.id == id).and_then(Body::worm);
+        worm.is_some_and(|worm| {
+            worm.control
+                && play.inputs.iter().any(|input| match input {
+                    Input::Worm { id: to, act } if *to == id => match act {
+                        Act::Release | Act::Place(_) => false,
+                        Act::Up | Act::Down => worm.armed,
+                        _ => true,
+                    },
+                    _ => false,
+                })
+        })
+    });
     play.before.clear();
     play.before.extend(shown.game.world.bodies().iter().map(|b| (b.id, b.at, b.angle)));
     let events = shown.game.tick(&play.inputs);
@@ -693,8 +792,9 @@ fn tick(mut arm: ResMut<Arm>, mut shown: ResMut<Shown>, mut play: ResMut<Play>, 
     }
     for body in shown.game.world.bodies() {
         if let Some(worm) = body.worm() {
-            let new = Gauge { health: worm.shown * ONE, sight: 0, aim: worm.aim, grow: Grow::new(worm) };
-            play.gauges.entry(body.id).or_insert(new).follow(worm);
+            let gauge = play.gauges.entry(body.id).or_insert_with(|| Gauge::new(worm, play.tags));
+            gauge.follow(worm);
+            gauge.slide(body, worm, told == Some(body.id), play.tags);
         }
     }
 }
@@ -1028,6 +1128,13 @@ pub fn sync(
             }
             _ => None,
         };
+        let slides = !matches!(label, Label::Number) && body.is_some_and(|b| b.worm().is_some());
+        let up = match body.zip(play.gauges.get(&looks.body)) {
+            Some((body, gauge)) if slides => gauge.labels.up(place(body).0.y, part),
+            _ => Some(0.0),
+        };
+        let image = image.filter(|_| up.is_some());
+        at += round(Vec2::Y * up.unwrap_or(0.0));
         transform.translation = (at - looks.offset).extend(if matches!(label, Label::Number) { 0.6 } else { 0.5 });
         visibility.set_if_neq(if image.is_some() { Visibility::Inherited } else { Visibility::Hidden });
         if let Some(image) = image {
@@ -1036,11 +1143,10 @@ pub fn sync(
     }
 
     let active = shown.game.active().map(|a| a.worm);
-    let arrow = !shown.game.acted();
     let selected = bodies.iter().find_map(|b| (Some(b.id) == active).then_some((b, b.worm()?, play.gauges.get(&b.id)?)));
     for (hud, mut sprite, mut transform, mut visibility) in &mut hud {
         // Reel, phase, mirrored, from the worm, z.
-        let what = selected.and_then(|(_, worm, gauge)| {
+        let what = selected.and_then(|(body, worm, gauge)| {
             let way = Vec2::from(worm.direction(gauge.aim).map(|d| d as f32 / 65536.0)) * Vec2::new(1.0, -1.0);
             let out = gauge.sight as f32 / 65536.0 * 80.0;
             match *hud {
@@ -1053,7 +1159,10 @@ pub fn sync(
                     let part = (n * 0x10ccc / 16 + (worm.power & 0xfff)) as f32 / 65536.0;
                     Some((&art.power, n * ONE / 16, false, way * (14.0 + out * part), 2.8 + n as f32 / 100.0))
                 }
-                Hud::Arrow if arrow => Some((&art.arrow[shown.color(worm.team) as usize], ticks * ONE / 50, false, Vec2::Y * ARROW_UP, 3.0)),
+                Hud::Arrow => {
+                    let up = ARROW_UP + gauge.arrow.up(place(body).0.y, part)?;
+                    Some((&art.arrow[shown.color(worm.team) as usize], ticks * ONE / 50, false, Vec2::Y * up, 3.0))
+                }
                 _ => None,
             }
         });
@@ -1702,12 +1811,10 @@ mod tests {
 
         let hud = |app: &mut App| {
             let mut query = app.world_mut().query::<(&Hud, &Visibility)>();
-            query.iter(app.world()).filter(|(_, v)| **v != Visibility::Hidden).count()
+            query.iter(app.world()).filter(|(h, v)| !matches!(h, Hud::Arrow) && **v != Visibility::Hidden).count()
         };
-        // By itself, once it stood for a while.
-        // The crosshair, and the arrow of one that was not told anything yet.
-        let arrow = !game(app).acted() as usize;
-        assert_eq!((state(app), hud(app)), (State::Aiming, 1 + arrow));
+        // By itself, once it stood for a while: the crosshair.
+        assert_eq!((state(app), hud(app)), (State::Aiming, 1));
         key(app, window, KeyCode::F2);
         press(app, window, KeyCode::Space, ButtonState::Pressed);
         updates(app, 20);
@@ -1724,6 +1831,50 @@ mod tests {
         updates(app, 2);
         assert_eq!((missiles(app), physics(app).bodies().len()), (0, BODIES));
         assert_synced(app);
+    }
+
+    /// The active worm's labels and arrow.
+    #[test]
+    fn needs_game_labels_slide_away() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        for _ in 0..1000 {
+            app.update();
+            if game(app).active().is_some() && state(app) == State::Aiming {
+                break;
+            }
+        }
+        let slid = |app: &App| {
+            let gauge = &app.world().resource::<Play>().gauges[&selected(app).id];
+            (gauge.labels.now, gauge.arrow.now)
+        };
+        // Of the active worm: health and name; the arrow.
+        let seen = |app: &mut App| {
+            let id = selected(app).id;
+            let world = app.world_mut();
+            let looks = world.query::<(Entity, &Looks)>().iter(world).find(|(_, l)| l.body == id).unwrap().0;
+            let mut labels = world.query::<(&ChildOf, &Visibility)>();
+            let labels = labels.iter(world).filter(|(c, v)| c.parent() == looks && **v != Visibility::Hidden).count();
+            let mut hud = world.query::<(&Hud, &Visibility)>();
+            let arrow = hud.iter(world).any(|(h, v)| matches!(h, Hud::Arrow) && *v != Visibility::Hidden);
+            (labels, arrow)
+        };
+        assert_eq!((slid(app), seen(app)), ((ONE, ONE), (2, true)));
+        key(app, window, KeyCode::KeyG);
+        updates(app, 10);
+        let (labels, arrow) = slid(app);
+        assert!(0 < labels && labels < ONE && labels == arrow);
+        updates(app, 60);
+        assert_eq!((slid(app), seen(app)), ((0, 0), (0, false)));
+        // Only the health.
+        key(app, window, KeyCode::Delete);
+        updates(app, 70);
+        assert_eq!((slid(app), seen(app)), ((ONE, ONE), (1, true)));
+        key(app, window, KeyCode::KeyG);
+        updates(app, 70);
+        assert_eq!(slid(app), (0, 0));
+        updates(app, SLIDE_IDLE as usize);
+        assert_eq!(slid(app), (ONE, ONE));
     }
 
     /// Two turns pass, a worm dies, and a round ends.

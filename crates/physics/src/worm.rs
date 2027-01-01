@@ -183,9 +183,9 @@ pub struct Worm {
     /// Told to, once it stands. +0x294.
     pub(crate) dying: bool,
     /// The retreat is not over. (+0x108.)
-    pub(crate) control: bool,
+    pub control: bool,
     /// May use the weapon. +0x2a0.
-    pub(crate) armed: bool,
+    pub armed: bool,
     /// How it stands: 1 uphill, -1 downhill. (-(+0x1bc).)
     pub hill: i32,
     /// Where the walking cycle began: it is drawn there, the frames have the way. +0x204.
