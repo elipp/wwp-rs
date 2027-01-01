@@ -2,11 +2,8 @@
 
 use std::sync::Mutex;
 
-use bevy::asset::embedded_asset;
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::shader::ShaderRef;
-use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use loader::img::Img;
 use physics::fixed::{ONE, mul};
 use physics::weapon::Weapon;
@@ -14,6 +11,7 @@ use physics::worm::Worm;
 
 use crate::land_view::{Controls, Shown};
 use crate::play::Play;
+use crate::ui::{self, GREY, WHITE, linear, look};
 use crate::view;
 
 /// Of a weapon in `iconhi.img`, which are below each other; without 2 px on each side. 0x432f70.
@@ -24,12 +22,10 @@ const AWAY: f32 = 20.0;
 const UP: f32 = 8.0;
 /// Behind the worms, before the rope.
 const Z: f32 = 0.98;
-/// The engine's colors 9 and 7 (0x47f270).
-const BORDERS: [u8; 2] = [0xff, 0x9d];
 
 /// As in `weapon_box.wesl`.
-#[derive(Clone, Copy, Debug, Default, ShaderType)]
-struct Uniform {
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+pub struct Uniform {
     border: Vec4,
     size: i32,
     row: i32,
@@ -43,15 +39,7 @@ pub struct Icon {
     sheet: Handle<Image>,
 }
 
-impl Material2d for Icon {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://client/weapon_box.wesl".into()
-    }
-
-    fn alpha_mode(&self) -> AlphaMode2d {
-        AlphaMode2d::Blend
-    }
-}
+look!(Icon, Uniform, "weapon_box.wesl");
 
 #[derive(Component)]
 pub struct WeaponBox;
@@ -92,8 +80,7 @@ pub fn plugin(sheet: Img) -> impl Fn(&mut App) + Send + Sync + 'static {
     let sheet = Mutex::new(Some(sheet));
     move |app| {
         let sheet = sheet.lock().unwrap().take().expect("the plugin is built once");
-        embedded_asset!(app, "weapon_box.wesl");
-        app.add_plugins(Material2dPlugin::<Icon>::default()).add_systems(
+        app.add_plugins(Icon::plugin).add_systems(
             Startup,
             move |mut commands: Commands,
                   mut images: ResMut<Assets<Image>>,
@@ -139,12 +126,6 @@ pub fn draw(
     let size = (mul(INNER, grow.scale) & !1) + 2;
     transform.translation = ((at * controls.zoom).round() / controls.zoom).extend(Z);
     transform.scale = Vec2::splat(size as f32).extend(1.0);
-    if let Some(mut material) = materials.get_mut(&material.0) {
-        let border = BORDERS[(world.ticks() / 25 & 1) as usize];
-        material.uniform = Uniform {
-            border: LinearRgba::from(Color::srgb_u8(border, border, border)).to_vec4(),
-            size,
-            row: weapon as i32 - 1,
-        };
-    }
+    let border = linear([WHITE, GREY][ui::blink(world.ticks())]);
+    ui::set(&mut materials, material, Uniform { border, size, row: weapon as i32 - 1 });
 }

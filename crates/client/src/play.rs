@@ -11,7 +11,6 @@ use bevy::sprite::Anchor;
 use loader::anim::{Anim, Cel};
 use loader::archive::Archive;
 use loader::bank::Bank;
-use loader::font::Font;
 use loader::img::{self, Img};
 use loader::pixels::Palette;
 use land::Land;
@@ -22,12 +21,14 @@ use physics::shape::{self, Shape};
 use physics::turn::{Game, Scheme};
 use physics::weapon::{Faces, Stock, Weapon};
 use physics::world::{Event, GRAVITY, Impact, Input, World as Physics};
-use physics::worm::{Act, HEALTH, State, Worm};
+use physics::worm::{Act, State, Worm};
 
 use crate::land_view::{Controls, Shown};
+use crate::setup::{Color, MAX_TEAMS};
+use crate::ui::{Face, Fonts, Labels, WHITE};
 use crate::weapon_box::{self, Grow};
 use crate::weapon_panel::{self, Panel};
-use crate::{hud, rope, view, water};
+use crate::{hud, rope, ui, view, water};
 
 /// Indices in `mainspr.bnk`: the engine's ids less 2.
 const TRAIL: usize = 0x8c;
@@ -72,13 +73,14 @@ const GRAVES: usize = 6;
 const LABEL: Vec2 = Vec2::new(-25.0, 26.0);
 /// Center of a worm's health above it.
 const HEALTH_UP: f32 = 25.0;
+/// Its top; on the health.
+const NAME_UP: f32 = 50.0;
+/// On the name.
+const TEAM_UP: f32 = 66.0;
 const ARROW_UP: f32 = 80.0;
 /// A damage number's center above the worm, and how far it rises in the first half of its time. 0x415870.
-const NUMBER_UP: f32 = 42.0;
+const NUMBER_UP: f32 = 59.0;
 const NUMBER_RISE: f32 = 55.0;
-pub const TEAMS: usize = 2;
-/// [G] The engine's colors of the first teams.
-pub const COLORS: [[u8; 4]; TEAMS] = [[255, 64, 64, 255], [96, 128, 255, 255]];
 /// As in `Play::held`.
 const ARROWS: [KeyCode; 4] = [KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::ArrowUp, KeyCode::ArrowDown];
 /// The panel's rows from 1 on; pressed again: the next one. 0x4518d0.
@@ -93,10 +95,10 @@ const WEAPONS: [KeyCode; 8] = [
     KeyCode::F8,
 ];
 const FUSES: [KeyCode; 5] = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5];
-const WHITE: [u8; 4] = [255; 4];
+/// px between a mine and a worm at the start; a mine's range is 48.
+const MINE_CLEAR: i32 = 80;
 /// Of a puff's animation, a tick.
 const PUFF: i32 = 0x147a;
-const WORMS: i32 = 8;
 /// Dots at full power.
 const DOTS: i32 = 16;
 /// Ids of three sprites: level, uphill, downhill. 0x416090.
@@ -117,9 +119,7 @@ pub struct Files {
     shapes: Vec<Shape>,
     main: Bank,
     water: Bank,
-    /// White, red.
-    fonts: [Font; 2],
-    teams: [Font; TEAMS],
+    fonts: Fonts,
     pub hud: hud::Files,
     pub waves: water::Files,
     icons: Img,
@@ -130,13 +130,11 @@ pub fn load() -> io::Result<Files> {
     let data = crate::paths::game().join("data");
     let gfx = Archive::open(&data.join("Gfx/Gfx.dir"))?;
     let water = Archive::open(&data.join("Water/Blue/Water.dir"))?;
-    let font = |name| Font::parse(gfx.get(name)?);
     let files = Files {
         shapes: Shape::cut(&img::parse(gfx.get("masks.img")?)?),
         main: Bank::parse(gfx.get("mainspr.bnk")?)?,
         water: Bank::parse(water.get("water.bnk")?)?,
-        fonts: [font("stdwht1.fnt")?, font("stdred1.fnt")?],
-        teams: [font("stdred1.fnt")?, font("stdblu1.fnt")?],
+        fonts: Fonts::load(&gfx)?,
         hud: hud::load(&gfx)?,
         waves: water::load(&water)?,
         icons: img::parse(gfx.get("iconhi.img")?)?,
@@ -192,9 +190,8 @@ pub struct Art {
     /// As `MINES`; also in water.
     mines: [Reel; 2],
     fizzle: Reel,
-    /// By team.
+    /// By color.
     pub pointers: Vec<Reel>,
-    white: Font,
     trail: Reel,
     pow: Vec<Reel>,
     blast: Vec<Reel>,
@@ -203,11 +200,9 @@ pub struct Art {
     /// As `HITS`, `CASINGS`.
     hits: [Reel; 2],
     casings: [Reel; 2],
-    /// By seconds less 1: calm, and the two that blink in the last 3 s.
-    labels: [Vec<Handle<Image>>; 3],
     /// By the engine's id.
     worm: HashMap<u32, Reel>,
-    /// By team.
+    /// By color.
     sight: Vec<Reel>,
     arrow: Vec<Reel>,
     power: Reel,
@@ -217,8 +212,6 @@ pub struct Art {
     pub anchor: Reel,
     /// By look less 1; in water.
     graves: [Vec<Reel>; 2],
-    /// By team and number, with their widths.
-    health: Vec<Vec<(Handle<Image>, f32)>>,
 }
 
 /// What the next throw is like: as the active worm has it.
@@ -241,6 +234,29 @@ pub struct Play {
     held: [bool; 4],
     tapped: [bool; 4],
     gauges: HashMap<u32, Gauge>,
+    tags: Tags,
+}
+
+/// Labels over all worms; Delete: the next. Game+0x562c, 0x42a390, 0x415460.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Tags {
+    Team,
+    /// As a round starts.
+    #[default]
+    Name,
+    Health,
+    None,
+}
+
+impl Tags {
+    fn next(self) -> Self {
+        match self {
+            Tags::Team => Tags::Name,
+            Tags::Name => Tags::Health,
+            Tags::Health => Tags::None,
+            Tags::None => Tags::Team,
+        }
+    }
 }
 
 impl Play {
@@ -288,29 +304,36 @@ fn aims(worm: &Worm) -> bool {
 }
 
 /// A round on a new map, worms of the teams in turn: not the game's places.
-pub fn game(mut world: Physics, shapes: &[Shape]) -> Game {
+pub fn game(mut world: Physics, shapes: &[Shape], teams: usize, worms: usize, scheme: Scheme) -> Game {
     let width = world.land.bounds().x1;
-    // Not the scheme's: there are no crates to find these in.
-    let stock = Stock::default().with(Weapon::BananaBomb, 1).with(Weapon::Minigun, 1);
-    let scheme = Scheme { stock, ..Scheme::default() };
-    // Before the teams, as their tasks are; halfway between two worms.
+    // Before the teams, as their tasks are.
+    let mut mines = Vec::new();
     for n in 0..scheme.mines {
         let middle = width * (2 * n + 1) / (2 * scheme.mines);
         let mut columns = (0..width).step_by(4).flat_map(|d| [middle + d, middle - d]);
         if let Some((x, y)) = columns.find_map(|x| Some((x, ground(&world.land, &shapes[shape::MISSILE], x, world.water)?))) {
             world.spawn_mine([x * ONE, y * ONE], scheme.mine_fuse * 1000);
+            mines.push([x, y]);
         }
     }
-    let mut teams = vec![Vec::new(); TEAMS];
-    for n in 0..WORMS {
-        let middle = width * (2 * n + 1) / (2 * WORMS);
-        // From there outward.
-        let mut columns = (0..width).step_by(4).flat_map(|d| [middle + d, middle - d]);
-        let id = columns.find_map(|x| {
-            let y = ground(&world.land, &shapes[shape::WORM], x, world.water)?;
-            world.spawn_worm([x * ONE, y * ONE])
+    let count = (teams * worms) as i32;
+    let mut teams = vec![Vec::new(); teams];
+    for n in 0..count {
+        let middle = width * (2 * n + 1) / (2 * count);
+        // From there outward; beside a mine only if there is no other place.
+        let id = [MINE_CLEAR, 0].into_iter().find_map(|clear| {
+            let mut columns = (0..width).step_by(4).flat_map(|d| [middle + d, middle - d]);
+            columns.find_map(|x| {
+                let y = ground(&world.land, &shapes[shape::WORM], x, world.water)?;
+                let near = |m: &[i32; 2]| (m[0] - x).pow(2) + (m[1] - y).pow(2) < clear * clear;
+                if mines.iter().any(near) {
+                    return None;
+                }
+                world.spawn_worm([x * ONE, y * ONE])
+            })
         });
-        teams[n as usize % TEAMS].extend(id);
+        let team = n as usize % teams.len();
+        teams[team].extend(id);
     }
     Game::new(world, scheme, &teams)
 }
@@ -356,6 +379,10 @@ pub struct Looks {
 pub enum Label {
     /// A fuse or a worm's health.
     Value,
+    /// A worm's.
+    Name,
+    /// A worm's team's name.
+    Team,
     /// Damage that floats up.
     Number,
 }
@@ -436,9 +463,9 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
     let files = Mutex::new(Some(files));
     move |app| {
         let files = files.lock().unwrap().take().expect("the plugin is built once");
-        let Files { shapes, main, water, fonts, teams, hud, waves, icons, panel } = files;
-        let files = Banks { shapes, main, water, fonts, teams };
-        app.add_plugins((hud::plugin(hud), water::plugin(waves), rope::plugin, weapon_box::plugin(icons), weapon_panel::plugin(panel)));
+        let Files { shapes, main, water, fonts, hud, waves, icons, panel } = files;
+        let files = Banks { shapes, main, water };
+        app.add_plugins((ui::plugin(fonts), hud::plugin(hud), water::plugin(waves), rope::plugin, weapon_box::plugin(icons), weapon_panel::plugin(panel)));
         app.insert_resource(Time::<Fixed>::from_hz(50.0))
             .insert_resource(Arm { weapon: Weapon::Bazooka, fuse: 3, bounce: 30 })
             .init_resource::<Dice>()
@@ -469,8 +496,6 @@ struct Banks {
     shapes: Vec<Shape>,
     main: Bank,
     water: Bank,
-    fonts: [Font; 2],
-    teams: [Font; TEAMS],
 }
 
 fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
@@ -478,7 +503,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         (from..from + count).map(|i| Reel::new(&files.main, i, images)).collect()
     };
     let (pow, blast, flash, smoke) = (reels(POW, 4), reels(BLAST, 4), reels(FLASH, 4), reels(SMOKE, 3));
-    let pointers = reels(POINTER, TEAMS);
+    let pointers = reels(POINTER, MAX_TEAMS);
     let [hits, casings] = [HITS, CASINGS].map(|of| of.map(|i| Reel::new(&files.main, i, images)));
     // 0x458dc0.
     let missiles = [
@@ -494,18 +519,6 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     let mines = MINES.map(|i| Reel::new(&files.main, i, images));
     let fizzle = Reel::new(&files.main, FIZZLE, images);
     let trail = Reel::new(&files.main, TRAIL, images);
-    let [white, red] = &files.fonts;
-    let labels = [(white, WHITE), (red, WHITE), (red, RED)]
-        .map(|(font, border)| (b'1'..=b'5').map(|digit| images.add(label(font, &[digit], border))).collect());
-    let health = files.teams.iter().map(|font| {
-        let number = |n: i32| {
-            let image = label(font, n.to_string().as_bytes(), WHITE);
-            let width = image.width() as f32;
-            (images.add(image), width)
-        };
-        (0..=HEALTH).map(number).collect()
-    });
-    let health = health.collect();
     let more = LEANING.iter().chain(&[FLY]).flat_map(|id| [id + 1, id + 2]);
     let worm = INFOS.iter().map(|i| i.id).chain(more).map(|id| {
         let reel = match id {
@@ -518,7 +531,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     let mut reels = |bank: &Bank, from: usize, count: usize| -> Vec<Reel> {
         (from..from + count).map(|i| Reel::new(bank, i, images)).collect()
     };
-    let (sight, arrow) = (reels(&files.main, SIGHT, TEAMS), reels(&files.main, ARROW, TEAMS));
+    let (sight, arrow) = (reels(&files.main, SIGHT, MAX_TEAMS), reels(&files.main, ARROW, MAX_TEAMS));
     let graves = [reels(&files.main, GRAVE, GRAVES), reels(&files.water, SUNK_GRAVE, GRAVES)];
     let power = Reel::new(&files.main, POWER, images);
     let [hook, anchor] = HOOKS.map(|i| Reel::new(&files.main, i, images));
@@ -528,7 +541,6 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         mines,
         fizzle,
         pointers,
-        white: white.clone(),
         trail,
         pow,
         blast,
@@ -536,7 +548,6 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         smoke,
         hits,
         casings,
-        labels,
         worm,
         sight,
         arrow,
@@ -544,32 +555,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         hook,
         anchor,
         graves,
-        health,
     }
-}
-
-/// A black box with a rounded border. 0x4068a0.
-pub fn label(font: &Font, text: &[u8], border: [u8; 4]) -> Image {
-    let text = font.draw(text);
-    let (width, height) = (text.width + 7, text.height + 1);
-    let mut data = Vec::with_capacity(width * height * 4);
-    for y in 0..height {
-        for x in 0..width {
-            // From the nearest edge.
-            let (dx, dy) = (x.min(width - 1 - x), y.min(height - 1 - y));
-            let ink = x
-                .checked_sub(4)
-                .filter(|&x| x < text.width && y < text.height)
-                .map(|x| font.palette.rgba(text.data[y * text.width + x]))
-                .filter(|c| c[3] != 0);
-            data.extend(match (dx, dy) {
-                (0, 0) => [0; 4],
-                (0, _) | (_, 0) | (1, 1) => border,
-                _ => ink.unwrap_or([0, 0, 0, 255]),
-            });
-        }
-    }
-    view::rgba(width, height, data)
 }
 
 /// The game's 16.16 to world.
@@ -613,6 +599,10 @@ fn aim(
     }
     if keys.just_pressed(KeyCode::KeyG) {
         arm.bounce = 90 - arm.bounce;
+    }
+    // With Shift it is another key: 0x480670.
+    if keys.just_pressed(KeyCode::Delete) && !keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+        play.tags = play.tags.next();
     }
     let center = to_game(camera.translation.truncate());
     if keys.just_pressed(KeyCode::KeyE) {
@@ -919,6 +909,7 @@ pub fn sync(
     controls: Res<Controls>,
     shown: Res<Shown>,
     play: Res<Play>,
+    mut texts: Labels,
     mut looks: Query<
         (Entity, &mut Looks, &mut Sprite, &mut Transform),
         (Without<Label>, Without<Hud>),
@@ -989,7 +980,7 @@ pub fn sync(
         commands
             .spawn((Looks { body: body.id, offset }, Sprite { image, flip_x, ..default() }, Anchor::TOP_LEFT, transform))
             .with_children(|looks| {
-                for label in [Label::Value, Label::Number] {
+                for label in [Label::Value, Label::Name, Label::Team, Label::Number] {
                     looks.spawn((label, Sprite::default(), Visibility::Hidden, Anchor::TOP_LEFT, Transform::default()));
                 }
             });
@@ -998,31 +989,49 @@ pub fn sync(
         let Ok((_, looks, ..)) = looks.get(parent.parent()) else { continue };
         let body = bodies.iter().find(|b| b.id == looks.body);
         let mut at = LABEL;
-        let health = |team: usize, n: i32| &art.health[team][n.clamp(0, HEALTH) as usize];
+        // Its left end, for the middle over the body.
+        let mut text = |team: usize, text: &str| {
+            let (image, size) = texts.get(Face::Std(Some(shown.color(team))), text, WHITE);
+            (image, -(size.x / 2.0).floor())
+        };
         let image = match body {
             _ if matches!(label, Label::Number) => body.and_then(Body::worm).and_then(|worm| {
                 let (damage, phase) = worm.number?;
-                let (image, width) = health(worm.team, damage);
+                let (image, left) = text(worm.team, &damage.to_string());
                 let up = NUMBER_UP + NUMBER_RISE * (phase as f32 / 32768.0).min(1.0);
-                at = Vec2::new(-(width / 2.0).floor(), up.floor() + 8.0);
+                at = Vec2::new(left, up.floor() + 8.0);
                 Some(image)
             }),
-            Some(Body { kind: Kind::Missile(m), in_water: false, .. }) if m.fuse < m.shell().countdown => {
-                let kind = if m.fuse >= 3000 { 0 } else { 1 + (ticks / 25 & 1) as usize };
-                ((m.fuse + 999) / 1000 - 1).try_into().ok().and_then(|i: usize| art.labels[kind].get(i))
+            Some(Body { id, kind: Kind::Worm(worm), in_water: false, .. }) if matches!(label, Label::Name | Label::Team) => {
+                let (name, least, up) = match label {
+                    Label::Team => (shown.teams[worm.team].name.as_str(), Tags::Team, TEAM_UP),
+                    _ => (shown.name(worm.team, *id), Tags::Name, NAME_UP),
+                };
+                (play.tags <= least && !name.is_empty()).then(|| {
+                    let (image, left) = text(worm.team, name);
+                    at = Vec2::new(left, up);
+                    image
+                })
             }
-            Some(Body { kind: Kind::Worm(worm), in_water: false, .. }) => {
-                let shown = play.gauges.get(&looks.body).map_or(worm.shown, |g| g.health >> 16);
-                let (image, width) = health(worm.team, shown);
-                at = Vec2::new(-(width / 2.0).floor(), HEALTH_UP + 8.0);
+            _ if matches!(label, Label::Name | Label::Team) => None,
+            Some(Body { kind: Kind::Missile(m), in_water: false, .. }) if m.fuse < m.shell().countdown => {
+                // Blinks in the last 3 s.
+                let red = Face::Std(Some(Color::Red));
+                let (face, border) = if m.fuse >= 3000 { (Face::Std(None), WHITE) } else { (red, [WHITE, RED][ui::blink(ticks)]) };
+                (m.fuse > 0).then(|| texts.get(face, &((m.fuse + 999) / 1000).to_string(), border).0)
+            }
+            Some(Body { kind: Kind::Worm(worm), in_water: false, .. }) if play.tags <= Tags::Health => {
+                let health = play.gauges.get(&looks.body).map_or(worm.shown, |g| g.health >> 16);
+                let (image, left) = text(worm.team, &health.max(0).to_string());
+                at = Vec2::new(left, HEALTH_UP + 8.0);
                 Some(image)
             }
             _ => None,
         };
-        transform.translation = (at - looks.offset).extend(0.5);
+        transform.translation = (at - looks.offset).extend(if matches!(label, Label::Number) { 0.6 } else { 0.5 });
         visibility.set_if_neq(if image.is_some() { Visibility::Inherited } else { Visibility::Hidden });
         if let Some(image) = image {
-            sprite.image = image.clone();
+            sprite.image = image;
         }
     }
 
@@ -1037,14 +1046,14 @@ pub fn sync(
             match *hud {
                 Hud::Sight if aims(worm) => {
                     let phase = gauge.aim + (0x10100 - gauge.sight) * 2;
-                    Some((&art.sight[worm.team], phase, worm.facing > 0, way * (14.0 + out), 3.0))
+                    Some((&art.sight[shown.color(worm.team) as usize], phase, worm.facing > 0, way * (14.0 + out), 3.0))
                 }
                 // 0x41e970.
                 Hud::Dot(n) if worm.state == State::Charging && n < worm.power >> 12 => {
                     let part = (n * 0x10ccc / 16 + (worm.power & 0xfff)) as f32 / 65536.0;
                     Some((&art.power, n * ONE / 16, false, way * (14.0 + out * part), 2.8 + n as f32 / 100.0))
                 }
-                Hud::Arrow if arrow => Some((&art.arrow[worm.team], ticks * ONE / 50, false, Vec2::Y * ARROW_UP, 3.0)),
+                Hud::Arrow if arrow => Some((&art.arrow[shown.color(worm.team) as usize], ticks * ONE / 50, false, Vec2::Y * ARROW_UP, 3.0)),
                 _ => None,
             }
         });
@@ -1071,8 +1080,7 @@ pub fn point(
     play: Res<Play>,
     window: Single<&Window>,
     camera: Single<&Transform, (With<Camera2d>, Without<Pointer>)>,
-    mut images: ResMut<Assets<Image>>,
-    mut distances: Local<HashMap<i32, (Handle<Image>, Vec2)>>,
+    mut labels: Labels,
     mut pointers: Query<(&Pointer, &mut Sprite, &mut Transform, &mut Visibility)>,
 ) {
     let world = &shown.game.world;
@@ -1101,17 +1109,13 @@ pub fn point(
             if let Pointer::Arrow(_) = pointer {
                 // Frame 0 points down, then counterclockwise.
                 let phase = if way == Vec2::ZERO { 0.0 } else { 0.5 - way.x.atan2(way.y) / std::f32::consts::TAU };
-                let frame = art.pointers[team].at((phase * 65536.0) as i32)?;
+                let frame = art.pointers[shown.color(team) as usize].at((phase * 65536.0) as i32)?;
                 return Some((frame.image.clone(), round(from) + frame.offset, 3.6));
             }
             let distance = (at - from).length() as i32 / 10;
-            let (image, size) = distances.entry(distance).or_insert_with(|| {
-                let image = label(&art.white, distance.to_string().as_bytes(), WHITE);
-                let size = image.size_f32();
-                (images.add(image), size)
-            });
+            let (image, size) = labels.get(Face::Std(None), &distance.to_string(), WHITE);
             let corner = Vec2::new(-size.x, size.y) / 2.0;
-            Some((image.clone(), round(from - way * DISTANCE_BEHIND + corner), 3.5))
+            Some((image, round(from - way * DISTANCE_BEHIND + corner), 3.5))
         });
         visibility.set_if_neq(if what.is_some() { Visibility::Inherited } else { Visibility::Hidden });
         if let Some((image, at, z)) = what {
@@ -1135,9 +1139,10 @@ mod tests {
     use physics::turn::Message;
 
     use super::*;
+    use crate::setup::Setup;
 
     /// Worms and mines.
-    const BODIES: usize = WORMS as usize + 4;
+    const BODIES: usize = 8 + 4;
 
     fn count<C: Component>(app: &mut App) -> usize {
         app.world_mut().query::<&C>().iter(app.world()).count()
@@ -1172,8 +1177,10 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), InputPlugin))
             .init_asset::<Image>()
             .init_asset::<Mesh>()
+            .init_asset::<Shader>()
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(20)))
-            .add_plugins((crate::land_view::plugin(crate::land_view::find().unwrap()), plugin(load().unwrap())));
+            .insert_resource(Setup::default())
+            .add_plugins((crate::land_view::plugin(crate::land_view::find(&Setup::default()).unwrap()), plugin(load().unwrap())));
         let window = Window { resolution: (1920, 1080).into(), ..default() };
         let window = app.world_mut().spawn((window, PrimaryWindow)).id();
         updates(&mut app, 2);
@@ -1203,7 +1210,52 @@ mod tests {
         shown.sort();
         let bodies: Vec<u32> = physics(app).bodies().iter().map(|b| b.id).collect();
         assert_eq!(shown, bodies);
-        assert_eq!(count::<Label>(app), 2 * bodies.len());
+        assert_eq!(count::<Label>(app), 4 * bodies.len());
+    }
+
+    #[test]
+    fn needs_game_a_full_house_is_named() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        let mut setup = app.world_mut().resource_mut::<Setup>();
+        setup.worms = crate::setup::MAX_WORMS;
+        setup.teams.iter_mut().for_each(|t| t.plays = true);
+        setup.teams.reverse();
+        setup.teams[0].worms[0] = "Yrjö".into();
+        key(app, window, KeyCode::KeyR);
+        // Until they have settled.
+        for _ in 0..1000 {
+            if app.world().resource::<Shown>().game.active().is_some() {
+                break;
+            }
+            app.update();
+        }
+        updates(app, 2);
+        let shown = app.world().resource::<Shown>();
+        assert_eq!(shown.color(0), Color::Cyan);
+        assert!(shown.game.teams.iter().all(|t| t.worms.len() == crate::setup::MAX_WORMS));
+        assert!(shown.game.teams.iter().all(|t| t.health() == 800), "nobody is hurt by the start");
+        assert_eq!(shown.name(0, shown.game.teams[0].worms[0].id), "Yrjö");
+        let active = shown.game.active().expect("a turn has begun");
+        let turn = format!("{}'s turn", shown.name(active.team, active.worm));
+        let text = app.world_mut().query_filtered::<&ui::Text, With<hud::Line>>().single(app.world()).unwrap().text.clone();
+        assert_eq!(text, turn);
+        // Team, name, health; then Delete, around once.
+        let all = MAX_TEAMS * crate::setup::MAX_WORMS;
+        for tags in [[0, all, all], [0, 0, all], [0, 0, 0], [all, all, all], [0, all, all]] {
+            let mut labels = app.world_mut().query::<(&Label, &Visibility)>();
+            let mut seen = [0; 3];
+            for (label, _) in labels.iter(app.world()).filter(|(_, v)| **v != Visibility::Hidden) {
+                match label {
+                    Label::Team => seen[0] += 1,
+                    Label::Name => seen[1] += 1,
+                    Label::Value => seen[2] += 1,
+                    Label::Number => {}
+                }
+            }
+            assert_eq!(seen, tags);
+            key(app, window, KeyCode::Delete);
+        }
     }
 
     /// That the systems get along, and entities follow the world's bodies.
@@ -1540,8 +1592,8 @@ mod tests {
         press(app, window, KeyCode::ArrowUp, ButtonState::Released);
         app.update();
         assert!(shown(app) && length(app) < before - 8.0, "{before} {}", length(app));
-        let text = app.world_mut().query::<&hud::Line>().single(app.world()).unwrap().text().map(String::from);
-        assert_eq!(text.as_deref(), Some("3 Shots Remaining"));
+        let text = app.world_mut().query_filtered::<&ui::Text, With<hud::Line>>().single(app.world()).unwrap().text.clone();
+        assert_eq!(text, "3 Shots Remaining");
         // Boxed: grown by now; anew for another weapon, ahead of the worm.
         let boxed = |app: &mut App| {
             let at = world_at(selected(app).at);
@@ -1759,7 +1811,7 @@ mod tests {
             }
         };
         let hidden = |app: &mut App| {
-            let mut query = app.world_mut().query_filtered::<&Visibility, With<weapon_panel::Quad>>();
+            let mut query = app.world_mut().query_filtered::<&Visibility, With<weapon_panel::Body>>();
             *query.single(app.world()).unwrap() == Visibility::Hidden
         };
         assert!(!panel(app).0 && hidden(app));

@@ -19,9 +19,10 @@ use physics::turn::Game;
 use physics::world::World as Physics;
 
 use crate::play::{self, Art, Play};
+use crate::setup::{Color, Setup, Team};
 use crate::view::{self, rgba};
 use crate::weapon_panel::Panel;
-use crate::{hud, rope, water, weapon_box, weapon_panel};
+use crate::{hud, rope, ui, water, weapon_box, weapon_panel};
 
 const TILE: i32 = 128;
 const MAX_ZOOM: f32 = 16.0;
@@ -46,14 +47,21 @@ pub struct Maps {
     borders: bool,
 }
 
-pub fn find() -> io::Result<Maps> {
+/// At the setup's.
+pub fn find(setup: &Setup) -> io::Result<Maps> {
     let data = crate::paths::game().join("data");
     let images = list(&data.join("Image"), |p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("img")))?;
     let themes = list(&data.join("Custom"), |p| p.join("Level.dir").exists())?;
     if images.is_empty() || themes.is_empty() {
         return Err(io::Error::new(io::ErrorKind::NotFound, "no map images or no themes"));
     }
-    Ok(Maps { images, themes, image: 0, theme: 0, borders: false })
+    let index = |paths: &[PathBuf], of: &str| paths.iter().position(|p| name(p).eq_ignore_ascii_case(of)).unwrap_or(0);
+    let (image, theme) = (index(&images, &setup.map), index(&themes, &setup.theme));
+    Ok(Maps { images, themes, image, theme, borders: setup.borders })
+}
+
+fn name(path: &Path) -> String {
+    path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 fn list(dir: &Path, keep: impl Fn(&Path) -> bool) -> io::Result<Vec<PathBuf>> {
@@ -78,10 +86,23 @@ impl Maps {
 #[derive(Resource)]
 pub struct Shown {
     pub game: Game,
+    /// By the game's numbers.
+    pub teams: Vec<Team>,
     /// By row; their entities are only ever despawned with `MapRoot`.
     tiles: Vec<Handle<Image>>,
     /// Not uploaded yet.
     pub dirty: Vec<Area>,
+}
+
+impl Shown {
+    pub fn color(&self, team: usize) -> Color {
+        self.teams[team].color
+    }
+
+    pub fn name(&self, team: usize, worm: u32) -> &str {
+        let n = self.game.teams[team].worms.iter().position(|w| w.id == worm);
+        n.and_then(|n| self.teams[team].worms.get(n)).map_or("", |name| name)
+    }
 }
 
 #[derive(Resource)]
@@ -119,7 +140,7 @@ pub fn plugin(maps: Maps) -> impl Fn(&mut App) + Send + Sync + 'static {
                     choose,
                     show.run_if(resource_changed::<Maps>),
                     look,
-                    (play::happen, upload, play::sync, rope::draw, weapon_box::draw, play::point, water::flow, hud::update, hud::line, weapon_panel::draw).run_if(resource_exists::<Shown>).chain(),
+                    (play::happen, upload, play::sync, rope::draw, weapon_box::draw, play::point, water::flow, hud::clocks, hud::teams, hud::gauge, hud::line, weapon_panel::draw, ui::text, ui::place).run_if(resource_exists::<Shown>).chain(),
                     title,
                 )
                     .chain(),
@@ -127,7 +148,7 @@ pub fn plugin(maps: Maps) -> impl Fn(&mut App) + Send + Sync + 'static {
     }
 }
 
-fn choose(keys: Res<ButtonInput<KeyCode>>, mut maps: ResMut<Maps>, mut controls: ResMut<Controls>) {
+fn choose(keys: Res<ButtonInput<KeyCode>>, mut maps: ResMut<Maps>, mut controls: ResMut<Controls>, mut setup: ResMut<Setup>) {
     let step = |index: usize, by: isize, len: usize| (index as isize + by).rem_euclid(len as isize) as usize;
     for key in keys.get_just_pressed() {
         match key {
@@ -141,12 +162,18 @@ fn choose(keys: Res<ButtonInput<KeyCode>>, mut maps: ResMut<Maps>, mut controls:
             KeyCode::KeyM => controls.mask = !controls.mask,
             _ => {}
         }
+        if matches!(key, KeyCode::KeyN | KeyCode::KeyP | KeyCode::KeyT | KeyCode::KeyB) {
+            setup.map = name(&maps.images[maps.image]);
+            setup.theme = name(&maps.themes[maps.theme]);
+            setup.borders = maps.borders;
+        }
     }
 }
 
 fn show(
     mut commands: Commands,
     maps: Res<Maps>,
+    setup: Res<Setup>,
     art: Res<Art>,
     old: Query<Entity, With<MapRoot>>,
     mut images: ResMut<Assets<Image>>,
@@ -209,7 +236,9 @@ fn show(
     if maps.borders {
         world.top = 2;
     }
-    commands.insert_resource(Shown { game: play::game(world, &art.shapes), tiles, dirty: vec![map] });
+    let teams = setup.playing();
+    let game = play::game(world, &art.shapes, teams.len(), setup.worms, setup.scheme.clone());
+    commands.insert_resource(Shown { game, teams, tiles, dirty: vec![map] });
     commands.insert_resource(Play::default());
     controls.hold = 0.0;
     *rounds += 1;
@@ -354,7 +383,6 @@ fn tint([r, g, b, _]: [u8; 4]) -> [u8; 4] {
 
 fn title(maps: Res<Maps>, controls: Res<Controls>, arm: Res<play::Arm>, mut window: Single<&mut Window>) {
     if maps.is_changed() || controls.is_changed() || arm.is_changed() {
-        let name = |p: &Path| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let title = format!(
             "wwp-rs: {} ({} of {}), {}, {}, fuse {} s, bounce {} %, E: size {}",
             name(&maps.images[maps.image]),

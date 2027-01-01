@@ -49,6 +49,16 @@ impl Font {
         self.glyph(char).map_or(self.height / 5, |g| g.pixels.width) + 1
     }
 
+    /// In the game's encoding (CP1252, of which the fonts have Latin-1's letters); `?` for what they don't have.
+    pub fn encode(&self, text: &str) -> Vec<u8> {
+        let byte = |c: char| match c {
+            ' ' => Some(b' '),
+            'Ÿ' => Some(0x9f),
+            _ => u8::try_from(c).ok().filter(|&b| self.glyph(b).is_some()),
+        };
+        text.chars().map(|c| byte(c).unwrap_or(b'?')).collect()
+    }
+
     /// `text` in the game's encoding, on one line.
     pub fn draw(&self, text: &[u8]) -> Pixels {
         let mut out = Pixels::new(text.iter().map(|&c| self.advance(c)).sum(), self.height);

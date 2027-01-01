@@ -3,10 +3,14 @@
 
 use crate::anim::REVERSED;
 use crate::body::WATER;
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
 use crate::fixed::ONE;
 
 /// With its number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Weapon {
     Bazooka = 1,
     Mortar = 3,
@@ -493,7 +497,8 @@ impl Weapon {
 }
 
 /// What a team has left of each. Records + 0x212c.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "BTreeMap<Weapon, i32>", into = "BTreeMap<Weapon, i32>")]
 pub struct Stock([i32; Weapon::ALL.len()]);
 
 impl Stock {
@@ -536,6 +541,19 @@ impl Stock {
     pub(crate) fn first(&self) -> Option<Weapon> {
         let has = || Weapon::ALL.into_iter().filter(|&w| self.has(w));
         has().find(|w| w.usual()).or(has().next())
+    }
+}
+
+/// Of weapons not in it, the default's.
+impl From<BTreeMap<Weapon, i32>> for Stock {
+    fn from(counts: BTreeMap<Weapon, i32>) -> Self {
+        counts.into_iter().fold(Self::default(), |stock, (weapon, count)| stock.with(weapon, count))
+    }
+}
+
+impl From<Stock> for BTreeMap<Weapon, i32> {
+    fn from(stock: Stock) -> Self {
+        Weapon::ALL.into_iter().map(|w| (w, stock.of(w))).collect()
     }
 }
 

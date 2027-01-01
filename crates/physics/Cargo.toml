@@ -6,3 +6,4 @@ edition = "2024"
 [dependencies]
 land = { path = "../land" }
 loader = { path = "../loader" }
+serde = { version = "1", features = ["derive"] }

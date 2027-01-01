@@ -18,6 +18,8 @@ bevy = { version = "0.20.1", default-features = false, features = [
 land = { path = "../land" }
 loader = { path = "../loader" }
 physics = { path = "../physics" }
+ron = "0.12"
+serde = { version = "1", features = ["derive"] }
 
 # `default_platform`, without gilrs and the desktop's on Android.
 [target.'cfg(not(target_os = "android"))'.dependencies]

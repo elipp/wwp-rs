@@ -7,6 +7,8 @@ mod land_view;
 mod paths;
 mod play;
 mod rope;
+mod setup;
+mod ui;
 mod view;
 mod viewer;
 mod water;
@@ -54,7 +56,9 @@ fn start(sprites: bool) -> io::Result<()> {
     if sprites {
         app.add_plugins(viewer::plugin(viewer::load()?));
     } else {
-        app.add_plugins((land_view::plugin(land_view::find()?), play::plugin(play::load()?)));
+        app.add_plugins(setup::plugin);
+        let maps = land_view::find(app.world().resource())?;
+        app.add_plugins((land_view::plugin(maps), play::plugin(play::load()?)));
     }
     app.run();
     Ok(())

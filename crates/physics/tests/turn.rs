@@ -215,7 +215,9 @@ fn being_hit_by_its_own_ends_the_turn() {
     assert_eq!((shown.shown, shown.number.unwrap().0), (shown.health, HEALTH - shown.health));
     assert_eq!(until(&mut game, 100, |g| worm(g, id).number.is_none()), 72);
     assert_eq!(begin(&mut game), 3 - id);
-    assert_eq!(game.teams[0].shown, game.teams[0].health());
+    // Of the other team's, which is unhurt.
+    let [hurt, full] = [0, 1].map(|t| game.teams[t].health());
+    assert_eq!([0, 1].map(|t| game.teams[t].bar), [hurt * 65536 / full, 65536]);
 }
 
 #[test]

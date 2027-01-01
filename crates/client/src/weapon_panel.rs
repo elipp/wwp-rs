@@ -4,21 +4,18 @@
 use std::io;
 use std::sync::Mutex;
 
-use bevy::asset::embedded_asset;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::shader::ShaderRef;
 use bevy::sprite::Anchor;
-use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use loader::archive::Archive;
-use loader::font::Font;
 use loader::img::{self, Img};
 use physics::fixed::ONE;
 use physics::turn::{Active, Game};
 use physics::weapon::{Stock, Weapon};
 
-use crate::hud::{self, Screen};
+use crate::hud;
+use crate::ui::{self, Face, Fonts, GREY, Place, QuadMesh, Screen, WHITE, linear, look};
 use crate::land_view::{Controls, Shown};
 use crate::play::Art;
 use crate::view;
@@ -51,8 +48,6 @@ const Z: f32 = 4.5;
 pub struct Files {
     /// `iconlo.img`, `iconhi.img`.
     icons: [Img; 2],
-    small: Font,
-    text: Font,
 }
 
 pub fn load(gfx: &Archive) -> io::Result<Files> {
@@ -60,13 +55,12 @@ pub fn load(gfx: &Archive) -> io::Result<Files> {
     if icons.iter().any(|i| i.pixels.width != ICON || i.pixels.height < Weapon::NinjaRope as usize * ICON) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "icons are missing"));
     }
-    let font = |name| Font::parse(gfx.get(name)?);
-    Ok(Files { icons, small: font("smlwht2.fnt")?, text: font("stdwht1.fnt")? })
+    Ok(Files { icons })
 }
 
 /// As in `weapon_panel.wesl`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
-struct Uniform {
+pub struct Uniform {
     frame: Vec4,
     size: IVec2,
     hovered: IVec2,
@@ -88,24 +82,13 @@ pub struct Look {
     caption: Handle<Image>,
 }
 
-impl Material2d for Look {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://client/weapon_panel.wesl".into()
-    }
-
-    fn alpha_mode(&self) -> AlphaMode2d {
-        AlphaMode2d::Blend
-    }
-}
+look!(Look, Uniform, "weapon_panel.wesl");
 
 #[derive(Component)]
-pub struct Quad;
+pub struct Body;
 
 #[derive(Component)]
 pub struct Tip;
-
-#[derive(Resource)]
-pub struct Text(Font);
 
 /// `Task_Team` +0xd0.. and the panel's own.
 #[derive(Resource, Default)]
@@ -208,49 +191,30 @@ impl Panel {
 pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
     let files = Mutex::new(Some(files));
     move |app| {
-        let Files { icons, small, text } = files.lock().unwrap().take().expect("the plugin is built once");
-        embedded_asset!(app, "weapon_panel.wesl");
-        app.add_plugins(Material2dPlugin::<Look>::default())
+        let Files { icons } = files.lock().unwrap().take().expect("the plugin is built once");
+        app.add_plugins(Look::plugin)
             .init_resource::<Panel>()
-            .insert_resource(Text(text))
             .add_systems(
                 Startup,
                 move |mut commands: Commands,
+                      fonts: Res<Fonts>,
+                      quad: Res<QuadMesh>,
                       mut images: ResMut<Assets<Image>>,
-                      mut meshes: ResMut<Assets<Mesh>>,
                       mut materials: ResMut<Assets<Look>>| {
                     let [low, high] =
                         icons.each_ref().map(|i| images.add(view::rgba(i.pixels.width, i.pixels.height, i.pixels.rgba(&i.palette))));
                     let names = (0..ROWS).map(|n| if n == 0 { "Util".into() } else { format!("F{n}") });
                     let mut labels = vec![0; LABEL_WIDTH * ROWS * CELL as usize * 4];
                     for (n, name) in names.enumerate() {
-                        write(&mut labels, LABEL_WIDTH, &small, &name, [0, n * CELL as usize]);
+                        fonts.write(&mut labels, LABEL_WIDTH, Face::Small, &name, [0, n * CELL as usize]);
                     }
                     let labels = images.add(view::rgba(LABEL_WIDTH, ROWS * CELL as usize, labels));
                     let caption = images.add(view::rgba(1, 1, vec![0; 4]));
-                    commands.spawn((
-                        Quad,
-                        Mesh2d(meshes.add(Rectangle::from_size(Vec2::ONE))),
-                        MeshMaterial2d(materials.add(Look { uniform: Uniform::default(), low, high, labels, caption })),
-                        Transform::default(),
-                        Visibility::Hidden,
-                    ));
-                    commands.spawn((Tip, Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden));
+                    let look = materials.add(Look { uniform: Uniform::default(), low, high, labels, caption });
+                    commands.spawn((Body, quad.with(look)));
+                    commands.spawn((Tip, Place::default(), Sprite::default(), Anchor::TOP_LEFT));
                 },
             );
-    }
-}
-
-/// Clipped.
-fn write(to: &mut [u8], width: usize, font: &Font, text: &str, [left, top]: [usize; 2]) {
-    let text_pixels = font.draw(text.as_bytes());
-    for (y, row) in text_pixels.data.chunks_exact(text_pixels.width.max(1)).enumerate() {
-        for (x, &ink) in row.iter().enumerate().filter(|&(x, &ink)| ink != 0 && left + x < width) {
-            let i = ((top + y) * width + left + x) * 4;
-            if let Some(pixel) = to.get_mut(i..i + 4) {
-                pixel.copy_from_slice(&font.palette.rgba(ink));
-            }
-        }
     }
 }
 
@@ -311,43 +275,31 @@ pub fn tick(keys: Res<ButtonInput<KeyCode>>, mut panel: ResMut<Panel>) {
     }
 }
 
-/// After the camera moved. 0x44e5a0.
+/// 0x44e5a0.
 pub fn draw(
     time: Res<Time<Fixed>>,
-    controls: Res<Controls>,
     art: Res<Art>,
-    text: Res<Text>,
+    fonts: Res<Fonts>,
+    shown: Res<Shown>,
     panel: Res<Panel>,
-    window: Single<&Window>,
-    camera: Single<&Transform, (With<Camera2d>, Without<Quad>, Without<Tip>)>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<Look>>,
     mut captioned: Local<Option<(Option<Weapon>, i32)>>,
-    mut quad: Single<(&MeshMaterial2d<Look>, &mut Transform, &mut Visibility), (With<Quad>, Without<Tip>)>,
-    mut tip: Single<(&mut Sprite, &mut Transform, &mut Visibility), (With<Tip>, Without<Quad>)>,
+    mut body: Single<(&MeshMaterial2d<Look>, &mut Place), (With<Body>, Without<Tip>)>,
+    mut tip: Single<(&mut Sprite, &mut Place), (With<Tip>, Without<Body>)>,
 ) {
-    let (material, transform, visibility) = &mut *quad;
-    let (sprite, tip, tip_visibility) = &mut *tip;
+    let (material, place) = &mut *body;
+    let (sprite, tip) = &mut *tip;
     let [slide, before] = panel.slide.map(|s| s as f32 / ONE as f32);
     let slide = before + (slide - before) * time.overstep_fraction();
-    let Some((active, stock)) = panel.of.filter(|_| slide > 0.0) else {
-        visibility.set_if_neq(Visibility::Hidden);
-        tip_visibility.set_if_neq(Visibility::Hidden);
-        return;
-    };
+    let of = panel.of.filter(|_| slide > 0.0);
+    place.shown = of.is_some();
+    tip.shown = false;
+    let Some((active, stock)) = of else { return };
 
     let size = panel.size().as_vec2();
-    let screen = Screen::new(&window, &camera, &controls);
-    let corner = Vec2::new(screen.size.x - (size.x + RIGHT) * slide, screen.size.y - BOTTOM - size.y).floor();
-    let place = screen.place(corner, Z);
-    // (A mesh's origin is its center.)
-    let to_center = Vec2::new(size.x, -size.y) / 2.0 * place.scale.x;
-    **transform = Transform {
-        translation: place.translation + to_center.extend(0.0),
-        scale: place.scale * size.extend(1.0),
-        ..place
-    };
-    visibility.set_if_neq(Visibility::Inherited);
+    let at = Vec2::new(-(size.x + RIGHT) * slide, -BOTTOM - size.y).floor();
+    **place = Place { shown: true, of: Vec2::ONE, at, size, z: Z, ..default() };
 
     let weapon = panel.hovered();
     let mut rows = [IVec4::ZERO; 2 * ROWS];
@@ -357,39 +309,35 @@ pub fn draw(
         }
         rows[2 * i + 1].y = *key as i32;
     }
-    let frame = if weapon.is_some() { 0xff } else { 0x9d };
     let uniform = Uniform {
-        frame: LinearRgba::from(Color::srgb_u8(frame, frame, frame)).to_vec4(),
+        frame: linear(if weapon.is_some() { WHITE } else { GREY }),
         size: panel.size(),
         hovered: panel.cell(panel.at),
         rows,
         count: panel.rows.len() as i32,
     };
+    ui::set(&mut materials, material, uniform);
     let caption = Some((weapon, weapon.map_or(0, |w| stock.of(w))));
-    if (*captioned != caption || materials.get(&material.0).is_some_and(|m| m.uniform != uniform))
+    if *captioned != caption
         && let Some(mut look) = materials.get_mut(&material.0)
     {
-        look.uniform = uniform;
-        if *captioned != caption {
-            *captioned = caption;
-            let mut data = vec![0; (WIDTH * TEXT * 4) as usize];
-            if let Some((Some(weapon), left)) = caption {
-                write(&mut data, WIDTH as usize, &text.0, hud::name(weapon), [TEXT_LEFT, 0]);
-                if (1..100).contains(&left) {
-                    write(&mut data, WIDTH as usize, &text.0, &format!("x{left}"), [COUNT_LEFT, 0]);
-                }
+        *captioned = caption;
+        let mut data = vec![0; (WIDTH * TEXT * 4) as usize];
+        if let Some((Some(weapon), left)) = caption {
+            let mut write = |text: &str, left| fonts.write(&mut data, WIDTH as usize, Face::Std(None), text, [left, 0]);
+            write(hud::name(weapon), TEXT_LEFT);
+            if (1..100).contains(&left) {
+                write(&format!("x{left}"), COUNT_LEFT);
             }
-            // The old one goes with its last handle.
-            look.caption = images.add(view::rgba(WIDTH as usize, TEXT as usize, data));
         }
+        // The old one goes with its last handle.
+        look.caption = images.add(view::rgba(WIDTH as usize, TEXT as usize, data));
     }
 
-    let frame = art.pointers.get(active.team).and_then(|r| r.at(POINTS)).filter(|_| panel.up);
-    tip_visibility.set_if_neq(if frame.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-    if let Some(frame) = frame {
+    if let Some(frame) = art.pointers[shown.color(active.team) as usize].at(POINTS).filter(|_| panel.up) {
         sprite.image = frame.image.clone();
         let from_center = Vec2::new(frame.offset.x, -frame.offset.y);
-        **tip = screen.place(corner + panel.at.floor() + TIP + from_center, Z + 0.1);
+        **tip = Place { shown: true, of: Vec2::ONE, at: at + panel.at.floor() + TIP + from_center, z: Z + 0.1, ..default() };
     }
 }
 

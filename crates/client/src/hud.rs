@@ -1,23 +1,18 @@
-//! What is fixed to the window: the clocks, the wind, the teams' totals, a line of text. Its entities are never
-//! despawned.
+//! What is fixed to the window: the clocks, the wind, the teams' bars, a line of text. Made of `ui.rs`'s parts.
 
 use std::io;
 
-use bevy::asset::embedded_asset;
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::shader::ShaderRef;
-use bevy::sprite::Anchor;
-use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use loader::archive::Archive;
-use loader::font::Font;
 use loader::img::{self, Img};
 use physics::fixed::ONE;
 use physics::turn::Message;
 use physics::weapon::Weapon;
 
-use crate::land_view::{Controls, Shown};
-use crate::play::{self, TEAMS};
+use crate::land_view::Shown;
+use crate::setup::MAX_TEAMS;
+use crate::ui::{self, Face, GREY, Place, QuadMesh, Text, WHITE, linear, look};
 use crate::view;
 
 const GAUGE: Vec2 = Vec2::new(181.0, 17.0);
@@ -25,37 +20,32 @@ const GAUGE: Vec2 = Vec2::new(181.0, 17.0);
 const WIND_STEP: i32 = 0x147;
 const EDGE: f32 = 6.0;
 const ROW: f32 = 19.0;
-const BAR: f32 = 100.0;
-const NAMES: [&str; TEAMS] = ["Red", "Blue"];
-const WHITE: [u8; 4] = [255; 4];
+/// The largest team's at the start, and with its frame.
+const BAR: i32 = 100;
+const BAR_HEIGHT: f32 = 17.0;
+/// The frames overlap.
+const BAR_ROW: f32 = 16.0;
+/// From the middle to a bar and a name. (The original has the flag there: 12.)
+const BAR_GAP: f32 = 1.0;
+/// Not in a usual match.
+const SHOW_TOTALS: bool = false;
 /// Of the line of text, in or out. s.
 const FADE: f32 = 0.18;
 
+const BOTTOM_LEFT: Vec2 = Vec2::new(0.0, 1.0);
+
 pub struct Files {
-    /// Large digits: white, red.
-    large: [Font; 2],
-    digits: Font,
-    text: Font,
-    /// By team.
-    teams: [Font; TEAMS],
     /// `windl.img`, `windr.img`.
     wind: [Img; 2],
 }
 
 pub fn load(gfx: &Archive) -> io::Result<Files> {
-    let font = |name| Font::parse(gfx.get(name)?);
-    Ok(Files {
-        large: [font("lnumwht1.fnt")?, font("lnumred1.fnt")?],
-        digits: font("digiwht.fnt")?,
-        text: font("medwht1.fnt")?,
-        teams: [font("medred1.fnt")?, font("medblu1.fnt")?],
-        wind: [img::parse(gfx.get("windl.img")?)?, img::parse(gfx.get("windr.img")?)?],
-    })
+    Ok(Files { wind: [img::parse(gfx.get("windl.img")?)?, img::parse(gfx.get("windr.img")?)?] })
 }
 
 /// As in `wind.wesl`.
-#[derive(Clone, Copy, Debug, Default, ShaderType)]
-struct Uniform {
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+pub struct Uniform {
     size: Vec2,
     wind: f32,
     offset: f32,
@@ -71,31 +61,41 @@ pub struct Gauge {
     right: Handle<Image>,
 }
 
-impl Material2d for Gauge {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://client/wind.wesl".into()
-    }
+look!(Gauge, Uniform, "wind.wesl");
 
-    fn alpha_mode(&self) -> AlphaMode2d {
-        AlphaMode2d::Blend
-    }
+/// As in `team_bar.wesl`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+pub struct BarUniform {
+    fill: Vec4,
+    border: Vec4,
+    size: Vec2,
 }
 
-/// The line of text.
+#[derive(Asset, AsBindGroup, Clone, TypePath)]
+pub struct BarLook {
+    #[uniform(0)]
+    uniform: BarUniform,
+}
+
+look!(BarLook, BarUniform, "team_bar.wesl");
+
+#[derive(Component)]
+pub enum Clock {
+    Turn,
+    Round,
+}
+
+/// By team; its text, if it is one.
+#[derive(Component)]
+pub enum TeamRow {
+    Name(usize),
+    Bar(usize),
+    Total(usize),
+}
+
+/// The line of text. 0..=1; own timing, not the queue's phase (2-3 ticks); kept when the text changes.
 #[derive(Component, Default)]
-pub struct Line {
-    /// What its image was made of, and its size.
-    drawn: Option<(Option<usize>, String, Vec2)>,
-    /// 0..=1. Own timing, not the queue's phase (2-3 ticks); kept when the text changes.
-    alpha: f32,
-}
-
-#[cfg(test)]
-impl Line {
-    pub fn text(&self) -> Option<&str> {
-        self.drawn.as_ref().map(|l| l.1.as_str())
-    }
-}
+pub struct Line(f32);
 
 /// What the wind's gauge shows; runs after the world's.
 #[derive(Resource, Default)]
@@ -112,61 +112,31 @@ impl Wind {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Face {
-    Large(bool),
-    Digits,
-}
-
-#[derive(Component, Clone, Copy)]
-pub enum Item {
-    Clock,
-    Round,
-    Name(usize),
-    Bar(usize),
-}
-
-/// What its image was made of.
-#[derive(Component, Default)]
-pub struct Drawn(Option<(Face, String, [u8; 4], Vec2)>);
-
-#[derive(Resource)]
-pub struct Fonts(Files);
-
 pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
-    let files = std::sync::Mutex::new(Some(files));
     move |app| {
-        embedded_asset!(app, "wind.wesl");
-        app.add_plugins(Material2dPlugin::<Gauge>::default())
-            .init_resource::<Wind>()
-            .insert_resource(Fonts(files.lock().unwrap().take().expect("the plugin is built once")))
-            .add_systems(Startup, spawn);
+        let wind = files.wind.each_ref().map(|i| view::rgba(i.pixels.width, i.pixels.height, i.pixels.rgba(&i.palette)));
+        app.add_plugins((Gauge::plugin, BarLook::plugin)).init_resource::<Wind>().add_systems(
+            Startup,
+            move |mut commands: Commands,
+                  quad: Res<QuadMesh>,
+                  mut images: ResMut<Assets<Image>>,
+                  mut gauges: ResMut<Assets<Gauge>>,
+                  mut bars: ResMut<Assets<BarLook>>| {
+                commands.spawn((Clock::Turn, Text::default()));
+                commands.spawn((Clock::Round, Text::default(), Place::at(BOTTOM_LEFT, Vec2::new(EDGE, -EDGE))));
+                for team in 0..MAX_TEAMS {
+                    commands.spawn((TeamRow::Name(team), Text::default()));
+                    commands.spawn((TeamRow::Total(team), Text::default()));
+                    commands.spawn((TeamRow::Bar(team), quad.with(bars.add(BarLook { uniform: default() }))));
+                }
+                commands.spawn((Line::default(), Text::default(), Place::at(Vec2::new(0.5, 0.0), Vec2::new(0.0, 4.0))));
+                let [left, right] = wind.clone().map(|i| images.add(i));
+                let gauge = gauges.add(Gauge { uniform: default(), left, right });
+                let place = Place { shown: true, size: GAUGE, ..Place::at(Vec2::ONE, Vec2::splat(-EDGE)) };
+                commands.spawn((quad.with(gauge), place));
+            },
+        );
     }
-}
-
-fn spawn(
-    mut commands: Commands,
-    fonts: Res<Fonts>,
-    mut images: ResMut<Assets<Image>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<Gauge>>,
-) {
-    let teams = (0..TEAMS).flat_map(|t| [Item::Name(t), Item::Bar(t)]);
-    for item in [Item::Clock, Item::Round].into_iter().chain(teams) {
-        commands.spawn((item, Drawn::default(), Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden));
-    }
-    let [left, right] = [0, 1].map(|i| {
-        let Img { palette, pixels } = &fonts.0.wind[i];
-        images.add(view::rgba(pixels.width, pixels.height, pixels.rgba(palette)))
-    });
-    commands.spawn((Line::default(), Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden));
-    let uniform = Uniform { size: GAUGE, ..default() };
-    commands.spawn((
-        Mesh2d(meshes.add(Rectangle::from_size(GAUGE))),
-        MeshMaterial2d(materials.add(Gauge { uniform, left, right })),
-        Transform::default(),
-        Visibility::Hidden,
-    ));
 }
 
 pub fn name(weapon: Weapon) -> &'static str {
@@ -210,163 +180,99 @@ fn shots(left: i32) -> String {
     }
 }
 
-/// The window in the HUD's pixels.
-pub struct Screen {
-    physical: Vec2,
-    /// Physical pixels to one of the HUD's.
-    zoom: f32,
-    pub size: Vec2,
-    camera: Vec2,
-    world_zoom: f32,
-}
-
-impl Screen {
-    /// Physical pixels to one of the HUD's.
-    pub fn zoom(window: &Window) -> f32 {
-        (window.physical_size().as_vec2() / Vec2::new(640.0, 480.0)).min_element().floor().max(1.0)
-    }
-
-    pub fn new(window: &Window, camera: &Transform, controls: &Controls) -> Self {
-        let physical = window.physical_size().as_vec2();
-        let zoom = Self::zoom(window);
-        let size = (physical / zoom).floor();
-        Self { physical, zoom, size, camera: camera.translation.truncate(), world_zoom: controls.zoom }
-    }
-
-    /// Top left at `at`, y down.
-    pub fn place(&self, at: Vec2, z: f32) -> Transform {
-        let from_center = at.floor() * self.zoom - self.physical / 2.0;
-        let world = self.camera + Vec2::new(from_center.x, -from_center.y) / self.world_zoom;
-        let scale = Vec2::splat(self.zoom / self.world_zoom).extend(1.0);
-        Transform { translation: world.extend(z), scale, ..default() }
-    }
-}
-
-/// 0x44b580. After the camera moved.
-pub fn line(
-    time: Res<Time>,
-    fonts: Res<Fonts>,
-    controls: Res<Controls>,
-    shown: Res<Shown>,
-    window: Single<&Window>,
-    camera: Single<&Transform, (With<Camera2d>, Without<Line>)>,
-    mut images: ResMut<Assets<Image>>,
-    line: Single<(&mut Line, &mut Sprite, &mut Transform, &mut Visibility)>,
-) {
+/// 0x44b580.
+pub fn line(time: Res<Time>, shown: Res<Shown>, line: Single<(&mut Line, &mut Text, &mut Place, &mut Sprite)>) {
     let game = &shown.game;
-    let (mut line, mut sprite, mut transform, mut visibility) = line.into_inner();
+    let (mut line, mut label, mut place, mut sprite) = line.into_inner();
     // Once it is over, who won stays.
     let message = game.message().filter(|_| game.ended()).or(game.text().map(|t| t.0));
     let step = time.delta_secs() / FADE;
-    line.alpha = (line.alpha + if message.is_some() { step } else { -step }).clamp(0.0, 1.0);
+    line.0 = (line.0 + if message.is_some() { step } else { -step }).clamp(0.0, 1.0);
     if let Some(message) = message {
         let (team, text) = match message {
-            Message::Turn { team, .. } => (Some(team), format!("{}'s turn", NAMES[team])),
+            Message::Turn { team, worm } => (Some(team), format!("{}'s turn", shown.name(team, worm))),
             Message::Weapon { weapon: which, left, fuse, bounce } => (None, weapon(which, left, fuse, bounce)),
             Message::Shots { team, left } => (Some(team), shots(left)),
             Message::SuddenDeath => (None, "Sudden death!".into()),
-            Message::Won(team) => (Some(team), format!("{} wins!", NAMES[team])),
+            Message::Won(team) => (Some(team), format!("{} wins!", shown.teams[team].name)),
             Message::Draw => (None, "Draw".into()),
         };
-        if !line.drawn.as_ref().is_some_and(|l| (l.0, &l.1) == (team, &text)) {
-            let font = team.map_or(&fonts.0.text, |team| &fonts.0.teams[team]);
-            let image = play::label(font, text.as_bytes(), WHITE);
-            line.drawn = Some((team, text, image.size_f32()));
-            // The old one goes with its last handle.
-            sprite.image = images.add(image);
-        }
+        label.set_if_neq(Text { face: Face::Med(team.map(|t| shown.color(t))), text, border: WHITE });
     }
-    if line.alpha == 0.0 {
-        visibility.set_if_neq(Visibility::Hidden);
-        return;
-    }
-    sprite.color = Color::WHITE.with_alpha(line.alpha);
-    let size = line.drawn.as_ref().map_or(Vec2::ONE, |l| l.2);
-    let screen = Screen::new(&window, &camera, &controls);
-    *transform = screen.place(Vec2::new((screen.size.x - size.x) / 2.0, 4.0), 4.0);
-    visibility.set_if_neq(Visibility::Inherited);
+    place.shown = line.0 > 0.0;
+    sprite.color = Color::WHITE.with_alpha(line.0);
 }
 
-/// After the camera moved.
-pub fn update(
-    fonts: Res<Fonts>,
-    controls: Res<Controls>,
+pub fn clocks(shown: Res<Shown>, mut clocks: Query<(&Clock, &mut Text, &mut Place)>) {
+    let game = &shown.game;
+    let show_round = game.scheme.show_round;
+    let team = game.active().map(|a| a.team);
+    for (clock, mut text, mut place) in &mut clocks {
+        place.shown = team.is_some() && (show_round || matches!(clock, Clock::Turn));
+        let Some(team) = team.filter(|_| place.shown) else { continue };
+        text.set_if_neq(match clock {
+            Clock::Turn => {
+                *place = Place { shown: true, size: place.size, ..Place::at(BOTTOM_LEFT, Vec2::new(EDGE, -EDGE - if show_round { ROW } else { 0.0 })) };
+                let ms = game.clock();
+                let red = ms == 0 || ms <= 5000 && ms / 250 % 2 == 1;
+                Text { face: Face::Large(red), text: ((ms + 999) / 1000).to_string(), border: shown.color(team).rgba() }
+            }
+            Clock::Round => {
+                let s = (game.round() + 999) / 1000;
+                Text { face: Face::Digits, text: format!("{:02}:{:02}", s / 60, s % 60), border: WHITE }
+            }
+        });
+    }
+}
+
+/// 0x4390d0.
+pub fn teams(
     shown: Res<Shown>,
-    wind: Res<Wind>,
-    window: Single<&Window>,
-    camera: Single<&Transform, (With<Camera2d>, Without<Item>, Without<MeshMaterial2d<Gauge>>)>,
-    mut images: ResMut<Assets<Image>>,
-    mut materials: ResMut<Assets<Gauge>>,
-    mut items: Query<(&Item, &mut Drawn, &mut Sprite, &mut Transform, &mut Visibility)>,
-    mut gauge: Single<(&MeshMaterial2d<Gauge>, &mut Transform, &mut Visibility), Without<Item>>,
+    mut looks: ResMut<Assets<BarLook>>,
+    mut rows: Query<(&TeamRow, &mut Place, Option<&mut Text>, Option<&MeshMaterial2d<BarLook>>)>,
 ) {
     let game = &shown.game;
-    let screen = Screen::new(&window, &camera, &controls);
-    let size = screen.size;
-    let place = |at, z| screen.place(at, z);
-
-    let color = |team: usize| play::COLORS[team];
-    let team = game.active().map(|a| a.team);
-    let clock = game.clock();
     let bars = game.bars() as f32 / ONE as f32;
-    let row = |team: usize| size.y + 4.0 - bars * (EDGE + 4.0 + ROW * (TEAMS - team) as f32);
-    for (item, mut drawn, mut sprite, mut transform, mut visibility) in &mut items {
-        let label = match *item {
-            Item::Clock => team.map(|team| {
-                let red = clock == 0 || clock <= 5000 && clock / 250 % 2 == 1;
-                (Face::Large(red), ((clock + 999) / 1000).to_string(), color(team))
-            }),
-            Item::Round => team.filter(|_| game.scheme.show_round).map(|_| {
-                let s = (game.round() + 999) / 1000;
-                (Face::Digits, format!("{:02}:{:02}", s / 60, s % 60), WHITE)
-            }),
-            Item::Name(team) => Some((Face::Digits, game.teams[team].shown.to_string(), color(team))),
-            Item::Bar(team) => {
-                let full = game.scheme.health * game.teams[team].worms.len() as i32;
-                let part = game.teams[team].shown as f32 / full.max(1) as f32;
-                sprite.color = Color::srgba_u8(color(team)[0], color(team)[1], color(team)[2], 255);
-                sprite.custom_size = Some(Vec2::new((BAR * part).ceil(), ROW - 6.0));
-                *transform = place(Vec2::new(size.x / 2.0, row(team) + 2.0), 4.0);
-                let up = part > 0.0 && bars > 0.0;
-                visibility.set_if_neq(if up { Visibility::Inherited } else { Visibility::Hidden });
-                continue;
-            }
-        };
-        let hidden = matches!(item, Item::Name(_)) && bars == 0.0;
-        let Some((face, text, border)) = label.filter(|_| !hidden) else {
-            visibility.set_if_neq(Visibility::Hidden);
-            continue;
-        };
-        if !drawn.0.as_ref().is_some_and(|d| (d.0, d.1.as_str(), d.2) == (face, text.as_str(), border)) {
-            let font = match face {
-                Face::Large(red) => &fonts.0.large[red as usize],
-                Face::Digits => &fonts.0.digits,
-            };
-            let image = play::label(font, text.as_bytes(), border);
-            let size = image.size_f32();
-            // The old one goes with its last handle.
-            sprite.image = images.add(image);
-            drawn.0 = Some((face, text, border, size));
-        }
-        let own = drawn.0.as_ref().map_or(Vec2::ZERO, |d| d.3);
-        let round = if game.scheme.show_round { ROW } else { 0.0 };
-        let at = match *item {
-            Item::Clock => Vec2::new(EDGE, size.y - EDGE - round - own.y),
-            Item::Round => Vec2::new(EDGE, size.y - EDGE - own.y),
-            Item::Name(team) | Item::Bar(team) => Vec2::new(size.x / 2.0 - own.x - 4.0, row(team)),
-        };
-        *transform = place(at, 4.0);
-        visibility.set_if_neq(Visibility::Inherited);
-    }
+    for (row, mut place, text, material) in &mut rows {
+        let &(TeamRow::Name(n) | TeamRow::Bar(n) | TeamRow::Total(n)) = row;
+        // One that is out is gone.
+        let team = game.teams.get(n).filter(|t| bars > 0.0 && t.bar > 0);
+        place.shown = team.is_some() && (SHOW_TOTALS || !matches!(row, TeamRow::Total(_)));
+        let Some(team) = team.filter(|_| place.shown) else { continue };
 
-    let (material, transform, visibility) = &mut *gauge;
-    // (A mesh's origin is its center.)
-    let corner = place(size - EDGE - GAUGE, 4.0);
-    let to_center = Vec2::new(GAUGE.x, -GAUGE.y) / 2.0 * corner.scale.x;
-    **transform = Transform { translation: corner.translation + to_center.extend(0.0), ..corner };
-    visibility.set_if_neq(Visibility::Inherited);
-    if let Some(mut gauge) = materials.get_mut(&material.0) {
-        gauge.uniform.wind = (wind.shown * 3).clamp(-ONE, ONE) as f32 / ONE as f32;
-        gauge.uniform.offset = (wind.phase.wrapping_mul(8) >> 16 & 7) as f32;
+        // Name and bar of the one whose turn it is are white half of the time.
+        let flash = game.active().is_some_and(|a| a.team == n) && ui::blink(game.world.ticks()) != 0;
+        let color = shown.color(n);
+        let length = (team.bar * BAR >> 16) as f32 + 4.0;
+        // From the middle; right of it, or left.
+        let (x, own) = match row {
+            TeamRow::Name(_) => (-BAR_GAP, 1.0),
+            TeamRow::Bar(_) => (BAR_GAP, 0.0),
+            TeamRow::Total(_) => (BAR_GAP + length + 2.0, 0.0),
+        };
+        let up = EDGE + BAR_HEIGHT + BAR_ROW * (game.teams.len() - 1 - n) as f32;
+        place.of = Vec2::new(0.5, 1.0);
+        place.own = Vec2::new(own, 0.0);
+        place.at = Vec2::new(x, -bars * up);
+        if let Some(mut text) = text {
+            text.set_if_neq(match row {
+                TeamRow::Total(_) => Text { face: Face::Digits, text: team.health().to_string(), border: color.rgba() },
+                _ => Text { face: Face::Std((!flash).then_some(color)), text: shown.teams[n].name.clone(), border: GREY },
+            });
+        }
+        if let Some(material) = material {
+            place.size = Vec2::new(length, BAR_HEIGHT);
+            let fill = linear(if flash { WHITE } else { color.bar() });
+            ui::set(&mut looks, material, BarUniform { fill, border: linear(GREY), size: place.size });
+        }
     }
+}
+
+pub fn gauge(wind: Res<Wind>, mut gauges: ResMut<Assets<Gauge>>, gauge: Single<&MeshMaterial2d<Gauge>>) {
+    let uniform = Uniform {
+        size: GAUGE,
+        wind: (wind.shown * 3).clamp(-ONE, ONE) as f32 / ONE as f32,
+        offset: (wind.phase.wrapping_mul(8) >> 16 & 7) as f32,
+    };
+    ui::set(&mut gauges, *gauge, uniform);
 }

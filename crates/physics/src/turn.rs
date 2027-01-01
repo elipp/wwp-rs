@@ -3,8 +3,10 @@
 
 use std::collections::VecDeque;
 
+use serde::{Deserialize, Serialize};
+
 use crate::body::{Body, Kind};
-use crate::fixed::ONE;
+use crate::fixed::{ONE, div};
 use crate::missile::TICK_MS;
 use crate::weapon::{Stock, Weapon};
 use crate::world::{Event, Input, World};
@@ -14,9 +16,11 @@ use crate::worm::{Act, FALL_DAMAGE, HEALTH, State, Worm};
 const SLIDE: i32 = 0xccc;
 /// Ticks from a turn's first action until they leave.
 const BARS: i32 = 50;
+/// Of a bar's length, a tick: 1 px.
+const BAR_STEP: i32 = 0x28f;
 
 /// Scheme byte 0x0f.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Sudden {
     /// The round is over instead.
     End,
@@ -27,7 +31,8 @@ pub enum Sudden {
 }
 
 /// Of the bytes from 5 on; the default is `w2.exe`'s resource 195.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Scheme {
     /// s.
     pub hot_seat: i32,
@@ -98,8 +103,8 @@ pub struct Team {
     pub worms: Vec<Record>,
     /// Whose turn was the last. +0x44.
     last: Option<usize>,
-    /// What its bar shows; runs after `health`.
-    pub shown: i32,
+    /// Its bar: of the largest team's health at the start, 16.16; runs after `health`. Game +0x221c.
+    pub bar: i32,
     pub stock: Stock,
 }
 
@@ -230,6 +235,8 @@ pub struct Game {
     /// +0x154.
     water_due: bool,
     /// +0x134.
+    /// The largest team's health at the start. Game +0x608.
+    most: i32,
     begun: bool,
     /// Whose turn it is: the alliance's (+0xe0), and in each its team's (+0xe4).
     ally: usize,
@@ -262,14 +269,16 @@ impl Game {
             worm.health = scheme.health;
             worm.shown = scheme.health;
         }
-        let teams: Vec<Team> = teams
+        let mut teams: Vec<Team> = teams
             .iter()
             .enumerate()
             .map(|(ally, ids)| {
                 let worms: Vec<_> = ids.iter().map(|&id| Record { id, health: scheme.health, gone: false }).collect();
-                Team { ally, last: None, shown: worms.iter().map(|w| w.health).sum(), worms, stock: scheme.stock }
+                Team { ally, last: None, bar: ONE, worms, stock: scheme.stock }
             })
             .collect();
+        let most = teams.iter().map(Team::health).max().unwrap_or(0).max(1);
+        teams.iter_mut().for_each(|t| t.bar = div(t.health(), most));
         Self {
             world,
             active: None,
@@ -287,6 +296,7 @@ impl Game {
             sudden_in: (scheme.round == 0 && scheme.sudden != Sudden::End) as i32,
             sudden: false,
             water_due: false,
+            most,
             begun: false,
             ally: 0,
             next: vec![0; teams.len()],
@@ -652,12 +662,13 @@ impl Game {
             }
             return;
         }
-        // (How fast is not read.)
-        if self.teams.iter().any(|t| t.shown != t.health()) {
+        // 0x438d20.
+        let most = self.most;
+        let way = |t: &Team| div(t.health(), most) - t.bar;
+        if self.teams.iter().any(|t| way(t) != 0) {
             if self.raise_bars() {
                 for team in &mut self.teams {
-                    let way = team.health() - team.shown;
-                    team.shown += way.signum() * ((way.abs() + 9) / 10);
+                    team.bar += way(team).clamp(-BAR_STEP, BAR_STEP);
                 }
             }
             return;

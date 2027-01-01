@@ -1,17 +1,15 @@
 //! The ninja rope: its line (`rope.wesl`, one quad) and hook. 0x40ac70, 0x41d770. Its entities are never despawned.
 
-use bevy::asset::embedded_asset;
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::shader::ShaderRef;
 use bevy::sprite::Anchor;
-use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use physics::body::Body;
 use physics::fixed::{cos, sin};
 use physics::rope::{JOINT, Rope, SHOT};
 
 use crate::land_view::{Controls, Shown};
 use crate::play::{Art, Play, world_at};
+use crate::ui::{GREY, WHITE, linear, look};
 
 /// Of 128 joints. As in `rope.wesl`.
 const POINTS: usize = 129;
@@ -24,8 +22,8 @@ const FLYING_Z: f32 = 2.6;
 const MARGIN: f32 = 4.0;
 
 /// As in `rope.wesl`.
-#[derive(Clone, Copy, Debug, ShaderType)]
-struct Uniform {
+#[derive(Clone, Copy, Debug, PartialEq, ShaderType)]
+pub struct Uniform {
     line: Vec4,
     border: Vec4,
     count: i32,
@@ -38,15 +36,7 @@ pub struct Chain {
     uniform: Uniform,
 }
 
-impl Material2d for Chain {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://client/rope.wesl".into()
-    }
-
-    fn alpha_mode(&self) -> AlphaMode2d {
-        AlphaMode2d::Blend
-    }
-}
+look!(Chain, Uniform, "rope.wesl");
 
 #[derive(Component)]
 pub struct Line;
@@ -55,13 +45,11 @@ pub struct Line;
 pub struct Hook;
 
 pub fn plugin(app: &mut App) {
-    embedded_asset!(app, "rope.wesl");
-    app.add_plugins(Material2dPlugin::<Chain>::default()).add_systems(Startup, spawn);
+    app.add_plugins(Chain::plugin).add_systems(Startup, spawn);
 }
 
 fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<Chain>>) {
-    // The engine's colors 9 and 7 (0x47f270).
-    let [line, border] = [0xff, 0x9d].map(|c| LinearRgba::from(Color::srgb_u8(c, c, c)).to_vec4());
+    let [line, border] = [WHITE, GREY].map(linear);
     let uniform = Uniform { line, border, count: 0, points: [Vec4::ZERO; POINTS] };
     commands.spawn((
         Line,

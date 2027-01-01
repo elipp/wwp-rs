@@ -1,6 +1,5 @@
 import bevy_sprite_render::mesh2d::vertex_output::VertexOutput;
-@if(SRGB_OUTPUT)
-import bevy_render::color_operations::linear_to_srgb;
+import package::ui::output;
 
 struct Rope {
     line: vec4<f32>,
@@ -69,7 +68,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     } else if found == 2 {
         color = rope.line;
     }
-    @if(SRGB_OUTPUT)
-    color = vec4<f32>(linear_to_srgb(color.rgb), color.a);
-    return color;
+    return output(color);
 }

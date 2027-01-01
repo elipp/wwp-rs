@@ -1,6 +1,5 @@
 import bevy_sprite_render::mesh2d::vertex_output::VertexOutput;
-@if(SRGB_OUTPUT)
-import bevy_render::color_operations::linear_to_srgb;
+import package::ui::{BORDER, OUTSIDE, frame, output, pixel};
 
 struct Wind {
     size: vec2<f32>,
@@ -17,17 +16,17 @@ struct Wind {
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let size = vec2<i32>(gauge.size);
-    let at = clamp(vec2<i32>(floor(in.uv * gauge.size)), vec2<i32>(0), size - 1);
-    let edge = min(at, size - 1 - at);
+    let at = pixel(in.uv, size);
+    let part = frame(at, size, 1);
     let middle = size.x / 2;
     let end = middle + i32(trunc(gauge.wind * f32(size.x - 4) / 2.0));
     let offset = i32(gauge.offset);
     let inside = at.y >= 2 && at.y < 15;
     let corner = at.x == end && (at.y == 2 || at.y == 14);
     var color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    if edge.x + edge.y == 0 {
+    if part == OUTSIDE {
         color = vec4<f32>(0.0);
-    } else if min(edge.x, edge.y) == 0 || (edge.x == 1 && edge.y == 1) || at.x == middle {
+    } else if part == BORDER || at.x == middle {
         color = vec4<f32>(1.0);
     } else if inside && !corner {
         var arrow = vec4<f32>(0.0);
@@ -38,7 +37,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
         color = mix(color, vec4<f32>(arrow.rgb, 1.0), arrow.a);
     }
-    @if(SRGB_OUTPUT)
-    color = vec4<f32>(linear_to_srgb(color.rgb), color.a);
-    return color;
+    return output(color);
 }

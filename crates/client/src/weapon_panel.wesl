@@ -1,6 +1,5 @@
 import bevy_sprite_render::mesh2d::vertex_output::VertexOutput;
-@if(SRGB_OUTPUT)
-import bevy_render::color_operations::linear_to_srgb;
+import package::ui::{BORDER, OUTSIDE, frame, output, pixel};
 
 struct Panel {
     // Around the hovered cell.
@@ -29,14 +28,14 @@ fn over(ink: vec4<f32>, under: vec3<f32>) -> vec3<f32> {
 // 0x45bf90, 0x45b6e0, 0x45b8f0.
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let at = clamp(vec2<i32>(floor(in.uv * vec2<f32>(panel.size))), vec2<i32>(0), panel.size - 1);
-    let edge = min(at, panel.size - 1 - at);
-    if edge.x + edge.y == 0 {
+    let at = pixel(in.uv, panel.size);
+    let part = frame(at, panel.size, 2);
+    if part == OUTSIDE {
         return vec4<f32>(0.0);
     }
     var color = vec3<f32>(0.0);
     let bottom = panel.count * CELL + 1;
-    if min(edge.x, edge.y) < 2 || (edge.x == 2 && edge.y == 2) {
+    if part == BORDER {
         color = GREY;
     } else if at.y < bottom {
         let row = (at.y - 1) / CELL;
@@ -80,7 +79,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             color = over(textureLoad(caption, vec2<i32>(at.x, y), 0), color);
         }
     }
-    @if(SRGB_OUTPUT)
-    color = linear_to_srgb(color);
-    return vec4<f32>(color, 1.0);
+    return output(vec4<f32>(color, 1.0));
 }

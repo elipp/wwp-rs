@@ -4,15 +4,13 @@
 use std::io;
 use std::sync::Mutex;
 
-use bevy::asset::embedded_asset;
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::shader::ShaderRef;
-use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use loader::archive::Archive;
 use loader::img;
 use loader::sprite::{self, Sprite as Spr};
 
+use crate::ui::look;
 use crate::land_view::Shown;
 use crate::view;
 
@@ -43,8 +41,8 @@ pub fn load(archive: &Archive) -> io::Result<Files> {
 }
 
 /// As in `water.wesl`.
-#[derive(Clone, Copy, Debug, Default, ShaderType)]
-struct Uniform {
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+pub struct Uniform {
     fill: Vec4,
     line: f32,
     first: i32,
@@ -63,15 +61,7 @@ pub struct Water {
     frames: Handle<Image>,
 }
 
-impl Material2d for Water {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://client/water.wesl".into()
-    }
-
-    fn alpha_mode(&self) -> AlphaMode2d {
-        AlphaMode2d::Blend
-    }
-}
+look!(Water, Uniform, "water.wesl");
 
 /// Always there.
 #[derive(Component)]
@@ -86,9 +76,8 @@ pub struct Waves(loader::anim::Anim);
 pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
     let files = Mutex::new(Some(files));
     move |app| {
-        embedded_asset!(app, "water.wesl");
         let Files { waves, fill } = files.lock().unwrap().take().expect("the plugin is built once");
-        app.add_plugins(Material2dPlugin::<Water>::default()).insert_resource(Waves(waves.anim)).add_systems(
+        app.add_plugins(Water::plugin).insert_resource(Waves(waves.anim)).add_systems(
             Startup,
             move |mut commands: Commands,
                   mut images: ResMut<Assets<Image>>,
