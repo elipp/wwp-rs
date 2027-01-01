@@ -5,6 +5,7 @@ use land::{Land, Rect};
 use crate::body::{Body, Grave, Kind, POINT, Side, WATER, layer, travel};
 use crate::fixed::{ONE, div, mul, normalize, random};
 use crate::flame::Flame;
+use crate::melee::Ball;
 use crate::mine::Bag;
 use crate::missile::Throw;
 use crate::shape::{MISSILE, Shape};
@@ -43,6 +44,8 @@ pub enum Event {
     },
     /// A gun's bullet: where its worm is.
     Shot { weapon: Weapon, from: [i32; 2], facing: i32, impact: Option<Impact> },
+    /// A blow landed, or a dragon ball ended; the engine's sprite.
+    Struck { at: [i32; 2], sprite: usize },
     /// The water took it.
     Flood(Rect),
     /// A flame took some land.
@@ -63,6 +66,8 @@ pub enum Puff {
     Doused,
     /// 0x8f, of a burnt worm.
     Scorched,
+    /// 0x5b, behind an uppercut.
+    Uppercut,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +118,7 @@ pub struct World {
     pub(crate) bodies: Vec<Body>,
     /// In the order they came.
     pub(crate) flames: Vec<Flame>,
+    pub(crate) balls: Vec<Ball>,
     /// Indices of `bodies` in the order of steps and of tests within a layer; a change of layer moves one to the end.
     /// Holes close after the tick.
     slots: Vec<Option<usize>>,
@@ -157,6 +163,7 @@ impl World {
             shapes,
             bodies: Vec::new(),
             flames: Vec::new(),
+            balls: Vec::new(),
             slots: Vec::new(),
             water,
             rise: None,
@@ -187,6 +194,11 @@ impl World {
 
     pub fn flames(&self) -> &[Flame] {
         &self.flames
+    }
+
+    /// Dragon balls.
+    pub fn balls(&self) -> &[Ball] {
+        &self.balls
     }
 
     pub fn ticks(&self) -> i32 {
@@ -271,7 +283,7 @@ impl World {
         id
     }
 
-    /// Of bodies and flames.
+    /// Of bodies, flames and balls.
     pub(crate) fn new_id(&mut self) -> u32 {
         self.last_id += 1;
         self.last_id
@@ -319,6 +331,7 @@ impl World {
             }
             i += 1;
         }
+        self.update_balls();
         // 0x44a1b0: after the missiles' parent, before the teams.
         self.update_flames();
         for i in 0..self.bodies.len() {
@@ -340,6 +353,7 @@ impl World {
     /// Removes what is gone. 0x4082a0.
     fn sweep(&mut self) {
         self.flames.retain(|f| !f.gone);
+        self.balls.retain(|b| !b.gone);
         if self.bodies.iter().any(|b| b.gone) {
             let mut kept = 0;
             let moved: Vec<_> = self

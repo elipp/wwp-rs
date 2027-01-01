@@ -17,12 +17,18 @@ pub enum Weapon {
     Grenade = 6,
     ClusterBomb = 7,
     BananaBomb = 8,
+    BattleAxe = 9,
     Shotgun = 11,
     Handgun = 12,
     Uzi = 13,
     Minigun = 14,
+    FirePunch = 16,
+    DragonBall = 17,
+    SuicideBomber = 19,
+    Prod = 20,
     Dynamite = 21,
     Mine = 22,
+    BaseballBat = 35,
     NinjaRope = 37,
 }
 
@@ -102,16 +108,57 @@ pub struct Gun {
     pub hit: Hit,
 }
 
-/// +0x64: what the hit does to a worm (0x41b310, case 0x4c) and how it looks (0x43fea0).
+/// A gun's +0x64, a blow's own: what it does to a worm (0x41b310, case 0x4c), a gun's also how it looks (0x43fea0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
+    Prod = 1,
     /// Slides, does not tumble.
     Shotgun = 2,
     /// Each in a turn does less than the one before.
     Minigun = 3,
     Handgun = 4,
-    /// Its first landing hurts.
+    /// Its first landing hurts; so do `Prod`'s, `Ball`'s, `Bat`'s, `Uppercut`'s.
     Uzi = 5,
+    Ball = 6,
+    Bat = 7,
+    Uppercut = 9,
+    /// Damage is percent of its health.
+    Axe = 0xb,
+}
+
+/// Arguments of 0x41d470, `World::blow`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Blow {
+    pub(crate) hit: Hit,
+    /// Px from the worm to its middle.
+    pub(crate) ahead: i32,
+    /// Px from there to a body's middle, by axis.
+    pub(crate) reach: [i32; 2],
+    pub(crate) damage: i32,
+    pub(crate) push: Push,
+    /// Whom it hits.
+    pub(crate) layers: u32,
+    /// Shown where it hits; the engine's id.
+    pub(crate) sprite: Option<usize>,
+}
+
+/// Power: tenths of px a tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Push {
+    /// The worm's aim.
+    Aimed(i32),
+    /// Degrees from straight up, forward.
+    Up { angle: i32, power: i32 },
+    /// Into the ground: 16.16.
+    Down(i32),
+}
+
+/// Its words from row +0x34.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FireBall {
+    pub(crate) blow: Blow,
+    /// ms. +0x4c.
+    pub(crate) life: i32,
 }
 
 /// Row 0x25's bytes.
@@ -133,6 +180,17 @@ pub enum Load {
     Mine,
     /// `World::line`.
     Rope,
+    // `melee`, row +0x2c = 4:
+    /// At once. +0x30 = 2, 9.
+    Blow(Blow),
+    /// `State::Uppercut`; `rise`: percent. +0x30 = 1.
+    Uppercut { blow: Blow, rise: i32 },
+    /// +0x30 = 3.
+    Ball(FireBall),
+    /// `State::Chopping`. +0x30 = 0x12.
+    Chop(Blow),
+    /// `State::Bursting`; size of its blast, +0x38. +0x30 = 5.
+    Bomber(i32),
 }
 
 #[derive(Debug)]
@@ -158,8 +216,7 @@ pub struct Row {
 /// Animations of the worm that holds it; code in the original.
 #[derive(Debug)]
 pub(crate) struct Hand {
-    /// Up, down and power are the player's. `false` for what is put down (row +0x2c = 2): ahead of the worm, also in a jump
-    /// or on the rope; `hold` then plays by itself, forward to raise it and backward to put it away.
+    /// Up, down and power are the player's. Else `hold` plays by itself, forward to raise it and backward to put it away.
     pub aims: bool,
     /// Phase: the aim. 0x41e300.
     pub hold: u32,
@@ -173,6 +230,12 @@ pub(crate) struct Hand {
     pub lower: Option<u32>,
     /// Updates in `State::Thrown`. 0x41cfd0.
     pub wait: i32,
+    /// Played whole before the shot. 0x420c60.
+    pub swing: Option<u32>,
+    /// Played whole in `State::Thrown`. 0x41cfd0.
+    pub after: Option<u32>,
+    /// More ends like `hold`'s: what was played last, what puts it away. 0x925488.
+    pub ends: &'static [(u32, u32)],
 }
 
 impl Row {
@@ -188,6 +251,16 @@ impl Row {
             Load::Gun(gun) => Some(gun),
             _ => None,
         }
+    }
+
+    /// Is put down ahead of the worm, also in a jump or on the rope. +0x2c = 2.
+    pub(crate) fn laid(&self) -> bool {
+        !self.hand.aims && matches!(self.load, Load::Missile(_) | Load::Mine)
+    }
+
+    /// Row +0x2c = 4 but the rope.
+    pub(crate) fn melee(&self) -> bool {
+        matches!(self.load, Load::Blow(_) | Load::Uppercut { .. } | Load::Ball(_) | Load::Chop(_) | Load::Bomber(_))
     }
 
     /// The player's fuse counts.
@@ -215,9 +288,17 @@ impl Hand {
         }
     }
 
-    /// `id` is one of those `lowered` returns.
+    /// What puts `id` away once it stands again, if that plays by itself. 0x925488.
+    pub fn ended(&self, id: u32) -> Option<u32> {
+        if !self.aims && self.hold == id {
+            return Some(id | REVERSED);
+        }
+        self.ends.iter().find(|e| e.0 == id).map(|e| e.1)
+    }
+
+    /// `id` is one of those `lowered` and `ended` return.
     pub fn lowers(&self, id: u32) -> bool {
-        id == self.raise | REVERSED || self.lower == Some(id)
+        id == self.raise | REVERSED || self.lower == Some(id) || self.ends.iter().any(|e| e.1 == id)
     }
 }
 
@@ -226,10 +307,14 @@ const TOUCHED: u32 = 0x867e;
 /// Land, worms, 6, crates, 15. Neither mines nor missiles.
 const SOLID: u32 = 0x865e;
 
-const LAUNCHER: Hand = Hand { aims: true, hold: 0x219, raise: 0x1c0, cock: None, shot: None, lower: None, wait: 0 };
+/// As most are not.
+const HAND: Hand =
+    Hand { aims: true, hold: 0, raise: 0, cock: None, shot: None, lower: None, wait: 0, swing: None, after: None, ends: &[] };
+
+const LAUNCHER: Hand = Hand { hold: 0x219, raise: 0x1c0, ..HAND };
 
 const fn throwing(hold: u32, raise: u32) -> Hand {
-    Hand { aims: true, hold, raise, cock: None, shot: Some(0x25b), lower: Some(0x1b7), wait: 5 }
+    Hand { hold, raise, shot: Some(0x25b), lower: Some(0x1b7), wait: 5, ..HAND }
 }
 
 const fn gun(gun: Gun, uses: i32, hand: Hand) -> Row {
@@ -374,25 +459,25 @@ const BANANA_BOMB: Row = Row {
 const SHOTGUN: Row = gun(
     Gun { shots: 1, pause: 500, spread: 0, strength: 100, size: 25, hit: Hit::Shotgun },
     2,
-    Hand { aims: true, hold: 0x22b, raise: 0x1f7, cock: Some(0x22e), shot: Some(0x231), lower: None, wait: 10 },
+    Hand { hold: 0x22b, raise: 0x1f7, cock: Some(0x22e), shot: Some(0x231), wait: 10, ..HAND },
 );
 
 const HANDGUN: Row = gun(
     Gun { shots: 6, pause: 500, spread: 10, strength: 50, size: 5, hit: Hit::Handgun },
     1,
-    Hand { aims: true, hold: 0x23a, raise: 0x200, cock: None, shot: Some(0x23d), lower: None, wait: 2 },
+    Hand { hold: 0x23a, raise: 0x200, shot: Some(0x23d), wait: 2, ..HAND },
 );
 
 const UZI: Row = gun(
     Gun { shots: 10, pause: 0, spread: 15, strength: 100, size: 5, hit: Hit::Uzi },
     1,
-    Hand { aims: true, hold: 0x240, raise: 0x1f4, cock: None, shot: Some(0x243), lower: None, wait: 2 },
+    Hand { hold: 0x240, raise: 0x1f4, shot: Some(0x243), wait: 2, ..HAND },
 );
 
 const MINIGUN: Row = gun(
     Gun { shots: 20, pause: 0, spread: 25, strength: 100, size: 5, hit: Hit::Minigun },
     1,
-    Hand { aims: true, hold: 0x246, raise: 0x203, cock: None, shot: Some(0x249), lower: None, wait: 0 },
+    Hand { hold: 0x246, raise: 0x203, shot: Some(0x249), ..HAND },
 );
 
 /// The scheme's power 3; the built-in default, 2, has 1 shot, 90 %.
@@ -408,7 +493,7 @@ const NINJA_ROPE: Row = Row {
     ahead: 0,
     lowest: 0x8000,
     highest: ONE,
-    hand: Hand { aims: true, hold: 0x225, raise: 0x1ee, cock: None, shot: Some(0x228), lower: Some(0x1f1), wait: 0 },
+    hand: Hand { hold: 0x225, raise: 0x1ee, shot: Some(0x228), lower: Some(0x1f1), ..HAND },
 };
 
 const fn laid(load: Load, cries: bool, hold: u32) -> Row {
@@ -422,7 +507,7 @@ const fn laid(load: Load, cries: bool, hold: u32) -> Row {
         ahead: 0,
         lowest: 0,
         highest: ONE,
-        hand: Hand { aims: false, hold, raise: hold, cock: None, shot: Some(0x25b), lower: Some(0x1b7), wait: 5 },
+        hand: Hand { aims: false, hold, raise: hold, shot: Some(0x25b), lower: Some(0x1b7), wait: 5, ..HAND },
     }
 }
 
@@ -443,19 +528,112 @@ const DYNAMITE: Row = laid(
 
 const MINE: Row = laid(Load::Mine, false, 0x190);
 
+const fn melee(load: Load, hand: Hand) -> Row {
+    Row { retreat: 0, uses: 1, cries: false, load, clusters: None, power: None, ahead: 0, lowest: 0, highest: ONE, hand }
+}
+
+/// Plays by itself, no crosshair.
+const fn tool(hold: u32) -> Hand {
+    Hand { aims: false, hold, raise: hold, ..HAND }
+}
+
+const BATTLE_AXE: Row = melee(
+    Load::Chop(Blow {
+        hit: Hit::Axe,
+        ahead: 20,
+        reach: [28, 30],
+        damage: 50,
+        push: Push::Down(10 * ONE),
+        layers: 0x8644,
+        sprite: None,
+    }),
+    Hand { ends: &[(0x19c, 0x599), (0x1a2, 0x599)], ..tool(0x199) },
+);
+
+const FIRE_PUNCH: Row = melee(
+    Load::Uppercut {
+        blow: Blow {
+            hit: Hit::Uppercut,
+            ahead: 8,
+            reach: [16, 30],
+            damage: 30,
+            push: Push::Up { angle: 30, power: 75 },
+            layers: 0x834c,
+            sprite: Some(0x5a),
+        },
+        rise: 100,
+    },
+    Hand { swing: Some(0x123), after: Some(0x127), ends: &[(0x127, 0x5a5)], ..tool(0x1a5) },
+);
+
+const DRAGON_BALL: Row = melee(
+    Load::Ball(FireBall {
+        blow: Blow {
+            hit: Hit::Ball,
+            ahead: 0,
+            reach: [4, 20],
+            damage: 30,
+            push: Push::Up { angle: 60, power: 75 },
+            layers: 0x870c,
+            sprite: Some(0x5a),
+        },
+        life: 700,
+    }),
+    Hand { swing: Some(0x186), after: Some(0x189), ends: &[(0x189, 0x5a5), (0x18d, 0x5a5)], ..tool(0x1a5) },
+);
+
+const SUICIDE_BOMBER: Row = melee(Load::Bomber(30), tool(0x154));
+
+/// Hurts by the fall only.
+const PROD: Row = melee(
+    Load::Blow(Blow {
+        hit: Hit::Prod,
+        ahead: 6,
+        reach: [12, 12],
+        damage: 0,
+        push: Push::Up { angle: 45, power: 30 },
+        layers: 0x34c,
+        sprite: None,
+    }),
+    Hand { swing: Some(0x179), ends: &[(0x179, 0x17c)], ..tool(0x176) },
+);
+
+const BASEBALL_BAT: Row = Row {
+    lowest: 0x8000,
+    highest: 0xd800,
+    ..melee(
+        Load::Blow(Blow {
+            hit: Hit::Bat,
+            ahead: 26,
+            reach: [26, 30],
+            damage: 30,
+            push: Push::Aimed(125),
+            layers: 0x874c,
+            sprite: Some(0x5c),
+        }),
+        Hand { hold: 0x213, raise: 0x1ba, shot: Some(0x216), lower: Some(0x1bd), wait: 25, ..HAND },
+    )
+};
+
 impl Weapon {
-    pub const ALL: [Weapon; 12] = [
+    pub const ALL: [Weapon; 18] = [
         Weapon::Bazooka,
         Weapon::Mortar,
         Weapon::Grenade,
         Weapon::ClusterBomb,
         Weapon::BananaBomb,
+        Weapon::BattleAxe,
         Weapon::Shotgun,
         Weapon::Handgun,
         Weapon::Uzi,
         Weapon::Minigun,
+        Weapon::FirePunch,
+        Weapon::DragonBall,
+        Weapon::SuicideBomber,
+        Weapon::Prod,
         Weapon::Dynamite,
         Weapon::Mine,
+        Weapon::BaseballBat,
         Weapon::NinjaRope,
     ];
 
@@ -475,7 +653,8 @@ impl Weapon {
 
     /// A turn may start with it unasked. +0x08.
     fn usual(self) -> bool {
-        !matches!(self, Weapon::BananaBomb | Weapon::Minigun | Weapon::Dynamite | Weapon::Mine)
+        use Weapon::*;
+        !matches!(self, BananaBomb | Minigun | DragonBall | SuicideBomber | Prod | Dynamite | Mine | BaseballBat)
     }
 
     pub fn row(self) -> &'static Row {
@@ -485,12 +664,18 @@ impl Weapon {
             Weapon::Grenade => &GRENADE,
             Weapon::ClusterBomb => &CLUSTER_BOMB,
             Weapon::BananaBomb => &BANANA_BOMB,
+            Weapon::BattleAxe => &BATTLE_AXE,
             Weapon::Shotgun => &SHOTGUN,
             Weapon::Handgun => &HANDGUN,
             Weapon::Uzi => &UZI,
             Weapon::Minigun => &MINIGUN,
+            Weapon::FirePunch => &FIRE_PUNCH,
+            Weapon::DragonBall => &DRAGON_BALL,
+            Weapon::SuicideBomber => &SUICIDE_BOMBER,
+            Weapon::Prod => &PROD,
             Weapon::Dynamite => &DYNAMITE,
             Weapon::Mine => &MINE,
+            Weapon::BaseballBat => &BASEBALL_BAT,
             Weapon::NinjaRope => &NINJA_ROPE,
         }
     }
@@ -564,9 +749,12 @@ impl Default for Stock {
             .with(Weapon::Mortar, 5)
             .with(Weapon::ClusterBomb, 3)
             .with(Weapon::BananaBomb, 0)
+            .with(Weapon::BattleAxe, 2)
             .with(Weapon::Minigun, 0)
+            .with(Weapon::SuicideBomber, 0)
             .with(Weapon::Dynamite, 1)
             .with(Weapon::Mine, 2)
+            .with(Weapon::BaseballBat, 1)
             .with(Weapon::NinjaRope, 5)
     }
 }

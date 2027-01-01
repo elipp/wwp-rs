@@ -977,3 +977,136 @@ fn weapons_run_out() {
     }
     assert_eq!(worm(&game, id).weapon, Weapon::Bazooka);
 }
+
+/// Fires `weapon` to the right; the other worm, whose id it returns, is `away` px from it.
+fn strike(weapon: Weapon, away: i32) -> (Game, u32) {
+    let mut game = game(&[&[600], &[1500]]);
+    let id = begin(&mut game);
+    act(&mut game, Act::Choose(weapon));
+    act(&mut game, Act::Right);
+    let [x, y] = body(&game, id).unwrap().at;
+    game.tick(&[Input::Worm { id: 3 - id, act: Act::Place([x + away * ONE, y]) }]);
+    for _ in 0..60 {
+        game.tick(&[]);
+    }
+    assert_eq!((worm(&game, id).facing, worm(&game, id).state), (1, State::Aiming));
+    act(&mut game, Act::Fire);
+    (game, 3 - id)
+}
+
+#[test]
+fn blows_hurt_and_throw() {
+    // Damage at the hit, whether it flies forward and up.
+    for (weapon, away, damage) in [
+        (Weapon::BaseballBat, 20, 30),
+        (Weapon::FirePunch, 15, 30),
+        (Weapon::DragonBall, 120, 30),
+        (Weapon::Prod, 12, 0),
+    ] {
+        let (mut game, other) = strike(weapon, away);
+        until(&mut game, 120, |g| worm(g, other).state == State::Tumbling);
+        assert_eq!(worm(&game, other).health, HEALTH - damage, "{weapon:?}");
+        let [vx, vy] = body(&game, other).unwrap().speed;
+        assert!(vx > ONE && vy <= 0, "{weapon:?} {vx} {vy}");
+        until(&mut game, 400, |g| g.retreat() > 0 || g.active().is_none());
+        until(&mut game, 3000, |g| g.active().is_some_and(|a| a.worm == other));
+        assert!(game.world.balls().is_empty());
+    }
+}
+
+#[test]
+fn blows_miss_what_is_too_far() {
+    for (weapon, away) in
+        [(Weapon::BaseballBat, 80), (Weapon::FirePunch, 60), (Weapon::DragonBall, 260), (Weapon::Prod, 40), (Weapon::BattleAxe, 80)]
+    {
+        let (mut game, other) = strike(weapon, away);
+        until(&mut game, 300, |g| g.retreat() > 0);
+        assert_eq!((worm(&game, other).health, worm(&game, other).state), (HEALTH, State::Standing), "{weapon:?}");
+        until(&mut game, 3000, |g| g.active().is_some_and(|a| a.worm == other));
+    }
+}
+
+/// Half of what it has; into the ground.
+#[test]
+fn an_axe_halves() {
+    let (mut game, other) = strike(Weapon::BattleAxe, 20);
+    until(&mut game, 120, |g| worm(g, other).health < HEALTH);
+    assert_eq!(worm(&game, other).health, HEALTH / 2);
+    until(&mut game, 5, |g| worm(g, other).anim.id == 0x12f);
+    until(&mut game, 3000, |g| g.active().is_some_and(|a| a.worm == other));
+    assert_eq!(worm(&game, other).health, HEALTH / 2);
+}
+
+#[test]
+fn an_uppercut_rises_and_comes_down() {
+    let (mut game, other) = strike(Weapon::FirePunch, 300);
+    let id = 3 - other;
+    let from = body(&game, id).unwrap().at;
+    until(&mut game, 60, |g| worm(g, id).state == State::Uppercut);
+    until(&mut game, 60, |g| body(g, id).unwrap().speed[1] > 0);
+    let up = from[1] - body(&game, id).unwrap().at[1] >> 16;
+    assert!((65..80).contains(&up), "{up}");
+    until(&mut game, 100, |g| g.retreat() > 0);
+    assert_eq!((worm(&game, id).health, worm(&game, id).state), (HEALTH, State::Standing));
+    let to = body(&game, id).unwrap();
+    assert_eq!((to.at[0], to.at[1] >> 16, to.collides & 4), (from[0], from[1] >> 16, 4));
+}
+
+/// From a jump, too: both take the turn's shot.
+#[test]
+fn punch_and_ball_in_a_jump() {
+    for weapon in [Weapon::FirePunch, Weapon::DragonBall, Weapon::Prod] {
+        let mut game = game(&[&[600], &[1500]]);
+        let id = begin(&mut game);
+        act(&mut game, Act::Choose(weapon));
+        act(&mut game, Act::JumpUp);
+        until(&mut game, 40, |g| worm(g, id).state == State::Jumping);
+        act(&mut game, Act::Fire);
+        match weapon {
+            Weapon::FirePunch => assert_eq!(worm(&game, id).state, State::Uppercut),
+            Weapon::DragonBall => assert_eq!((game.world.balls().len(), worm(&game, id).anim.id), (1, 0x18c)),
+            _ => {
+                until(&mut game, 200, |g| worm(g, id).state == State::Aiming);
+                assert_eq!(game.retreat(), 0);
+                continue;
+            }
+        }
+        until(&mut game, 200, |g| g.retreat() > 0);
+        let balls = game.world.balls().len();
+        act(&mut game, Act::Fire);
+        assert_eq!(game.world.balls().len(), balls);
+    }
+}
+
+/// It goes with its blast: the turn is over, no grave.
+#[test]
+fn a_suicide_bomber_is_gone() {
+    let mut game = game(&[&[600, 1000], &[1500]]);
+    let id = begin(&mut game);
+    let near = if id == 1 { 2 } else { 3 };
+    let at = body(&game, id).unwrap().at;
+    game.tick(&[Input::Worm { id: near, act: Act::Place([at[0] + 20 * ONE, at[1]]) }]);
+    act(&mut game, Act::Choose(Weapon::SuicideBomber));
+    assert!(worm(&game, id).shows_weapon());
+    act(&mut game, Act::Fire);
+    until(&mut game, 120, |g| body(g, id).is_none());
+    assert!(worm(&game, near).health < HEALTH && game.active().is_none());
+    assert_eq!(graves(&game), 0);
+    let record = game.teams[0].worms.iter().find(|w| w.id == id).unwrap();
+    assert_eq!((record.health, record.gone), (0, true));
+    begin(&mut game);
+}
+
+/// Each is put away again when it was not used.
+#[test]
+fn unused_tools_are_put_away() {
+    use Weapon::*;
+    for (weapon, hold) in [(BattleAxe, 0x199), (FirePunch, 0x1a5), (SuicideBomber, 0x154), (Prod, 0x176), (BaseballBat, 0x213)] {
+        let mut game = game_at(Scheme { turn: 3, ..quick() }, 0, &[&[200], &[1700]]);
+        let id = begin(&mut game);
+        act(&mut game, Act::Choose(weapon));
+        until(&mut game, 60, |g| worm(g, id).anim.id == hold);
+        until(&mut game, 300, |g| g.active().is_none());
+        until(&mut game, 90, |g| worm(g, id).anim.id == 0xc4);
+    }
+}

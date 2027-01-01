@@ -103,7 +103,7 @@ fn needs_game_rounds_end() {
                     4 => acts.push(Act::JumpUp),
                     5 => acts.push(Act::Fire),
                     6..9 => acts.push(Act::Release),
-                    n @ 9..21 => acts.push(Act::Choose(Weapon::ALL[n as usize - 9])),
+                    n @ 9..27 => acts.push(Act::Choose(Weapon::ALL[n as usize - 9])),
                     _ => {}
                 }
                 acts.push(held);

@@ -1,7 +1,7 @@
 //! `Task_Worm` (0x4191a0, update 0x41a3f0). Offsets are the original's. No tools but the rope (`rope`).
 //! Not all logic randoms are taken: idle fidgets (0x417500) and blood (0x415d30) are missing.
 
-use crate::anim::{Queue, REVERSED};
+use crate::anim::Queue;
 use crate::body::{Body, Kind, Side, WATER, layer};
 use crate::fixed::{ONE, cos, div, mul, sin};
 use crate::missile::{SPEED, TICK_MS, thrown};
@@ -46,6 +46,12 @@ mod anim {
     pub const WALK: u32 = 0x94;
     pub const HANG: u32 = 0x9e;
     pub const TUMBLE: u32 = 0x9f;
+    pub const UPPERCUT: [u32; 2] = [0x20c, 0x126];
+    pub const BURST: u32 = 0x183;
+    /// A dragon ball thrown in a jump, and landing with that.
+    pub const BALL_JUMP: [u32; 2] = [0x18c, 0x18d];
+    /// Lifting the axe, striking, after it.
+    pub const CHOP: [u32; 3] = [0x19c, 0x19f, 0x1a2];
     pub const FLY: u32 = 0xa0;
     pub const STAND: u32 = 0xc4;
     pub const STAND_WEAK: u32 = 0xc7;
@@ -75,10 +81,15 @@ pub enum State {
     Firing = 6,
     Thrown = 7,
     Done = 8,
+    Uppercut = 9,
     /// The first shot of the rope is out.
     Roping = 0xd,
+    /// The battle axe.
+    Chopping = 0xf,
     /// Off the rope, until it hits something.
     LetGo = 0x10,
+    /// The suicide bomber.
+    Bursting = 0x12,
     GettingUp = 0x13,
     Crouching = 0x14,
     Jumping = 0x16,
@@ -112,7 +123,8 @@ impl State {
 
     /// Using the weapon. 0x414df0.
     pub(crate) fn acting(self) -> bool {
-        matches!(self, State::Charging | State::Firing | State::Thrown | State::Done | State::Roping)
+        use State::*;
+        matches!(self, Charging | Firing | Thrown | Done | Uppercut | Roping | Chopping | Bursting)
     }
 
     /// Ends its turn. 0x458960.
@@ -250,9 +262,9 @@ impl Worm {
         self.sets() && self.used == 0 && !self.hook.flying
     }
 
-    /// In a box beside it: on the rope, any, while it can be used. 0x415330.
+    /// In a box beside it: on the rope any, while it can be used; aiming, what is not seen in its hand. 0x415330.
     pub fn shows_weapon(&self) -> bool {
-        self.armed && self.state == State::Hanging
+        self.armed && (self.state == State::Hanging || self.state == State::Aiming && self.weapon == Weapon::SuicideBomber)
     }
 
     /// At its aim, which the rope has a lowest one for. 0x41dbe0, 0x423100.
@@ -348,6 +360,14 @@ impl Worm {
         } else {
             let near = (phase - 0x8000).abs() < 0x71c;
             self.anim.set_phase(if near { 0x8000 } else { mul(0xb333, phase) + mul(0x4ccc, 0x8000) });
+        }
+    }
+
+    /// Of 0x4210b0.
+    pub(crate) fn sink_from_uppercut(&mut self) {
+        if self.anim.id != anim::UPPERCUT[1] {
+            self.anim.clear();
+            self.anim.push(anim::UPPERCUT[1]);
         }
     }
 
@@ -462,6 +482,18 @@ impl World {
             self.bodies[i].slides = to != State::Jumping;
         }
         self.set_layer(i, to.layer());
+        // Up through those that stand.
+        if to == State::Uppercut {
+            self.bodies[i].collides &= !(1 << layer::WORM);
+        } else if from == State::Uppercut {
+            self.bodies[i].collides |= 1 << layer::WORM;
+        }
+        if to == State::Bursting {
+            let body = &mut self.bodies[i];
+            body.collides = WATER;
+            body.immovable = true;
+            body.immune = true;
+        }
         if to == State::GettingUp && self.worm(i).stuck {
             // Its voice.
             self.random();
@@ -482,7 +514,7 @@ impl World {
         }
         let worm = self.worm(i);
         worm.state = to;
-        let phase = worm.anim.phase;
+        let Queue { id: before, phase, .. } = worm.anim;
         if !matches!(to, State::Standing | State::Aiming | State::Charging | State::Firing | State::Thrown | State::Done) {
             worm.anim.clear();
         }
@@ -491,10 +523,9 @@ impl World {
                 worm.worst = [0, 0];
                 worm.fall_damage = 0;
                 // 0x41cc50, the table 0x925488.
-                let id = worm.anim.id;
-                if Weapon::ALL.iter().map(|w| &w.row().hand).any(|h| !h.aims && h.hold == id) {
+                if let Some(end) = Weapon::ALL.iter().find_map(|w| w.row().hand.ended(before)) {
                     worm.anim.clear();
-                    worm.anim.push(id | REVERSED);
+                    worm.anim.push(end);
                 }
             }
             State::Walking => worm.anim.push(anim::WALK),
@@ -503,7 +534,7 @@ impl World {
             // 0x420f80.
             State::Done => {
                 let hand = &worm.weapon.row().hand;
-                if hand.lower.is_none() && worm.anim.id != hand.hold {
+                if hand.aims && hand.lower.is_none() && worm.anim.id != hand.hold {
                     worm.anim.push_at(hand.hold, phase);
                 }
             }
@@ -524,6 +555,17 @@ impl World {
                     worm.anim.push_at(cock, worm.aim);
                     worm.countdown = COCK;
                 }
+                if let Load::Bomber(_) = row.load {
+                    worm.anim.clear();
+                    worm.anim.push(anim::BURST);
+                }
+                if let Some(swing) = row.hand.swing {
+                    // The prod is taken out first.
+                    if !matches!(row.load, Load::Blow(_)) {
+                        worm.anim.clear();
+                    }
+                    worm.anim.push(swing);
+                }
             }
             // 0x41cfd0.
             State::Thrown => {
@@ -538,7 +580,16 @@ impl World {
                     };
                     worm.anim.push_at(shot, phase);
                 }
+                if let Some(after) = hand.after {
+                    worm.anim.push(after);
+                }
             }
+            State::Uppercut => {
+                worm.anim.push(anim::UPPERCUT[0]);
+                self.enter_uppercut(i);
+            }
+            State::Chopping => worm.anim.push(anim::CHOP[0]),
+            State::Bursting => worm.anim.push(anim::BURST),
             State::GettingUp => {
                 worm.measure = true;
                 if worm.stuck {
@@ -553,7 +604,11 @@ impl World {
             }
             State::Landing => {
                 worm.measure = true;
-                worm.anim.push(if vy < 6 * ONE { anim::LAND } else { anim::LAND_HARD });
+                worm.anim.push(match vy {
+                    _ if before == anim::BALL_JUMP[0] => anim::BALL_JUMP[1],
+                    ..0x60000 => anim::LAND,
+                    _ => anim::LAND_HARD,
+                });
             }
             // 0x41dbe0.
             State::Roping => {
@@ -578,6 +633,7 @@ impl World {
                 worm.anim.push(anim::DROWN);
             }
         }
+        let worm = self.worm(i);
         if to != State::GettingUp {
             worm.stuck = false;
         }
@@ -682,7 +738,8 @@ impl World {
             // 0x423320.
             Act::Fire => {
                 let rope = worm.weapon == Weapon::NinjaRope && worm.armed;
-                let laid = !worm.weapon.row().aims() && worm.armed;
+                let laid = worm.weapon.row().laid() && worm.armed;
+                let melee = worm.weapon.row().melee();
                 match state {
                     State::Hanging | State::Crouching | State::Jumping | State::Landing | State::Falling if laid => {
                         // 0x422d20.
@@ -699,6 +756,29 @@ impl World {
                     State::LetGo => {
                         if worm.hook.used && !worm.hook.flying && worm.hook.shots != 0 {
                             worm.hook.shoot(worm.hook.angle, shots);
+                        }
+                        return;
+                    }
+                    // 0x422e00.
+                    State::Crouching | State::Jumping | State::Landing | State::Falling if melee => {
+                        if !worm.armed {
+                            return;
+                        }
+                        match worm.weapon.row().load {
+                            Load::Uppercut { .. } => {
+                                worm.used += 1;
+                                self.fire(i);
+                            }
+                            Load::Ball(_) => {
+                                worm.armed = false;
+                                if matches!(state, State::Crouching | State::Jumping) {
+                                    worm.anim.clear();
+                                    worm.anim.push(anim::BALL_JUMP[0]);
+                                }
+                                self.fire(i);
+                                self.shot = true;
+                            }
+                            _ => {}
                         }
                         return;
                     }
@@ -724,7 +804,7 @@ impl World {
                     worm.used += 1;
                     worm.round = 1;
                     worm.power = 0;
-                    if worm.weapon.row().gun().is_some() {
+                    if melee || worm.weapon.row().gun().is_some() {
                         self.set_state(i, State::Firing);
                         return;
                     }
@@ -825,7 +905,7 @@ impl World {
             self.set_state(i, State::Drowning);
         }
         let worm = self.worm(i);
-        if matches!(worm.state, State::Jumping | State::Falling | State::Sliding) {
+        if matches!(worm.state, State::Uppercut | State::Jumping | State::Falling | State::Sliding) {
             worm.fall_damage = fall_damage;
             if vy >= FAST_FALL {
                 self.set_state(i, State::Tumbling);
@@ -836,7 +916,7 @@ impl World {
 
         let moving = self.bodies[i].moving();
         match self.worm(i).state {
-            State::Hanging => {}
+            State::Hanging | State::Uppercut | State::Bursting => {}
             State::LetGo
             | State::Jumping
             | State::Falling
@@ -894,7 +974,8 @@ impl World {
             if state == State::Walking {
                 self.set_state(i, State::Standing);
             }
-            if (state.ready() && self.worm(i).armed) || state.acting() && state != State::Roping && self.worm(i).weapon.row().aims() {
+            let row = self.worm(i).weapon.row();
+            if (state.ready() && self.worm(i).armed) || state.acting() && state != State::Roping && row.aims() && !row.melee() {
                 self.aim(i, if up { AIM_STEP } else { -AIM_STEP });
             }
         } else if state == State::Walking {
@@ -974,6 +1055,9 @@ impl World {
             // 0x4229d0.
             State::Firing => {
                 let hand = &worm.weapon.row().hand;
+                if hand.swing.is_some() && worm.anim.phase < ONE {
+                    return;
+                }
                 if hand.cock.is_some_and(|cock| worm.anim.id == cock) {
                     worm.countdown -= 1;
                     if worm.countdown >= 0 {
@@ -993,9 +1077,35 @@ impl World {
                 }
             }
             State::Thrown => {
+                // 0x41d140.
+                if worm.weapon.row().hand.after.is_some() && worm.anim.phase < ONE {
+                    return;
+                }
                 worm.countdown -= 1;
                 if worm.countdown < 0 {
                     self.set_state(i, State::Done);
+                }
+            }
+            State::Uppercut => self.uppercut(i),
+            // 0x41e000.
+            State::Chopping => match anim::CHOP.iter().position(|&id| id == anim) {
+                Some(n @ 0..2) if phase >= ONE => {
+                    worm.anim.clear();
+                    worm.anim.push(anim::CHOP[n + 1]);
+                }
+                Some(1) if phase >= 0x4000 => {
+                    if let Load::Chop(blow) = &worm.weapon.row().load {
+                        self.blow(i, self.bodies[i].at, blow);
+                    }
+                }
+                Some(_) if phase < ONE => {}
+                _ => self.set_state(i, State::Standing),
+            },
+            State::Bursting => {
+                if phase >= ONE
+                    && let Load::Bomber(size) = worm.weapon.row().load
+                {
+                    self.burst_worm(i, size);
                 }
             }
             // 0x41d1a0.
@@ -1061,10 +1171,20 @@ impl World {
 
     /// 0x4229d0.
     fn fire(&mut self, i: usize) {
-        self.fired = Some(self.worm(i).weapon);
-        if !self.worm(i).weapon.row().aims() {
+        let weapon = self.worm(i).weapon;
+        self.fired = Some(weapon);
+        if weapon.row().laid() {
             self.put_down(i);
             return;
+        }
+        // 0x420120.
+        match &weapon.row().load {
+            Load::Blow(blow) => return self.blow(i, self.bodies[i].at, blow),
+            Load::Uppercut { .. } => return self.set_state(i, State::Uppercut),
+            Load::Chop(_) => return self.set_state(i, State::Chopping),
+            Load::Bomber(_) => return self.set_state(i, State::Bursting),
+            Load::Ball(ball) => return self.throw_ball(i, ball),
+            Load::Missile(_) | Load::Gun(_) | Load::Mine | Load::Rope => {}
         }
         // For the guns' spread.
         let dice = self.random();
@@ -1157,17 +1277,20 @@ impl World {
         }
         let worm = self.worm(i);
         match worm.state {
-            State::Jumping | State::Falling => {
+            State::Uppercut | State::Jumping | State::Falling => {
                 if side == Side::Up {
-                    if worm.state == State::Falling || layer != layer::WORM {
+                    if worm.state != State::Jumping || layer != layer::WORM {
                         self.bodies[i].speed = [0, 0];
                         // Its voice.
                         self.random();
                         return;
                     }
                 } else if side == Side::Down || vy > -ONE {
+                    let lands = worm.state != State::Uppercut;
                     if !self.place(i, [x, y + ONE]) {
-                        self.set_state(i, State::Landing);
+                        if lands {
+                            self.set_state(i, State::Landing);
+                        }
                         self.bodies[i].speed = [0, 0];
                         return;
                     }

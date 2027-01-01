@@ -2,6 +2,7 @@
 
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
+mod ball;
 mod drift;
 mod fire;
 mod hud;

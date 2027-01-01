@@ -19,6 +19,7 @@ use physics::body::{Body, Kind};
 use physics::drum::Drum;
 use physics::fixed::{ONE, cos, div, mul, sin};
 use physics::flame::Flame;
+use physics::melee::Ball;
 use physics::shape::{self, Shape};
 use physics::turn::{Game, Scheme};
 use physics::weapon::{Faces, Stock, Weapon};
@@ -30,7 +31,7 @@ use crate::setup::{Color, MAX_TEAMS};
 use crate::ui::{Face, Fonts, Labels, WHITE};
 use crate::weapon_box::{self, Grow, ease};
 use crate::weapon_panel::{self, Panel};
-use crate::{drift, fire, hud, rope, ui, view, water};
+use crate::{ball, drift, fire, hud, rope, ui, view, water};
 
 /// Indices in `mainspr.bnk`: the engine's ids less 2.
 const TRAIL: usize = 0x8c;
@@ -58,6 +59,10 @@ const MINES: [usize; 2] = [0x32, 0x2b];
 const HITS: [usize; 2] = [0x7d, 0x7b];
 /// Of the shotgun, the others.
 const CASINGS: [usize; 2] = [0x7e, 0x7c];
+/// Of blows by the engine's id, as in `Event::Struck`; behind an uppercut; the dragon ball.
+const STRIKES: [usize; 2] = [0x5a, 0x5c];
+const RISING: usize = 0x59;
+const BALL: usize = 0x5c;
 /// First of the graves' looks.
 const GRAVE: usize = 0xc;
 /// First of the teams' colors.
@@ -121,10 +126,11 @@ const PUFF: i32 = 0x147a;
 /// Dots at full power.
 const DOTS: i32 = 16;
 /// Ids of three sprites: level, uphill, downhill. 0x416090.
-const LEANING: [u32; 39] = [
+const LEANING: [u32; 58] = [
     0x94, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x148, 0x14b, 0x1b7, 0x1c0, 0x1f4, 0x1f7, 0x200,
     0x203, 0x20d, 0x219, 0x22b, 0x22e, 0x231, 0x23a, 0x23d, 0x240, 0x243, 0x246, 0x249, 0x24c, 0x24f, 0x252, 0x25b,
-    0x1ee, 0x1f1, 0x225, 0x228, 0x15a, 0x190,
+    0x1ee, 0x1f1, 0x225, 0x228, 0x15a, 0x190, 0x123, 0x127, 0x154, 0x176, 0x179, 0x17c, 0x183, 0x186, 0x189, 0x18d, 0x199,
+    0x19c, 0x19f, 0x1a2, 0x1a5, 0x1ba, 0x1bd, 0x213, 0x216,
 ];
 const WALK: u32 = 0x94;
 const FLY: u32 = 0xa0;
@@ -180,7 +186,7 @@ pub struct Frame {
     /// Its top left from the sprite's center, y up.
     pub offset: Vec2,
     /// The same if mirrored.
-    mirrored: Vec2,
+    pub mirrored: Vec2,
 }
 
 impl Reel {
@@ -276,6 +282,10 @@ pub struct Art {
     /// As `HITS`, `CASINGS`.
     hits: [Reel; 2],
     casings: [Reel; 2],
+    /// As `STRIKES`.
+    strikes: [Reel; 2],
+    rising: Reel,
+    pub ball: Reel,
     /// By the engine's id.
     worm: HashMap<u32, Reel>,
     /// By color.
@@ -314,6 +324,7 @@ pub struct Play {
     before: Vec<(u32, [i32; 2], i32)>,
     /// Of the flames, ids ascend.
     flames: Vec<(u32, [i32; 2])>,
+    balls: Vec<(u32, [i32; 2])>,
     /// Left, right, up, down; also a press that is over before the next tick.
     held: [bool; 4],
     tapped: [bool; 4],
@@ -363,6 +374,11 @@ impl Play {
             self.before.iter().find(|b| b.0 == body.id).map_or((body.at, body.angle), |&(_, at, angle)| (at, angle));
         let mix = |a: i32, b: i32| a as f32 + (b as f32 - a as f32) * part;
         (world_at(from).lerp(world_at(body.at), part), mix(angle, body.angle) as i32)
+    }
+
+    pub fn place_ball(&self, ball: &Ball, part: f32) -> Vec2 {
+        let from = self.balls.iter().find(|b| b.0 == ball.id).map_or(ball.at, |b| b.1);
+        world_at(from).lerp(world_at(ball.at), part)
     }
 
     /// World, shaken if it lies.
@@ -540,7 +556,8 @@ pub fn focus(game: &Game) -> Option<Vec2> {
         });
         area.map(|area| area.center())
     };
-    if let Some(at) = middle(&mut bodies.iter().filter(|b| matches!(b.kind, Kind::Missile(_))).map(|b| b.at)) {
+    let missiles = bodies.iter().filter(|b| matches!(b.kind, Kind::Missile(_))).map(|b| b.at);
+    if let Some(at) = middle(&mut missiles.chain(game.world.balls().iter().map(|b| b.at))) {
         return Some(at);
     }
     let first = bodies.iter().find(dying).or(active.filter(|b| b.moving()));
@@ -669,7 +686,7 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
         let files = files.lock().unwrap().take().expect("the plugin is built once");
         let Files { shapes, main, water, fonts, hud, waves, icons, panel } = files;
         let files = Banks { shapes, main, water };
-        app.add_plugins((ui::plugin(fonts), hud::plugin(hud), water::plugin(waves), drift::plugin, fire::plugin, rope::plugin, weapon_box::plugin(icons), weapon_panel::plugin(panel)));
+        app.add_plugins((ui::plugin(fonts), hud::plugin(hud), water::plugin(waves), drift::plugin, fire::plugin, ball::plugin, rope::plugin, weapon_box::plugin(icons), weapon_panel::plugin(panel)));
         app.insert_resource(Time::<Fixed>::from_hz(50.0))
             .insert_resource(Arm { weapon: Weapon::Bazooka, fuse: 3, bounce: 30 })
             .init_resource::<Dice>()
@@ -721,6 +738,8 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     ]
     .map(|(sprite, sunk)| (sprite, [Reel::new(&files.main, sprite - 2, images), Reel::new(&files.water, sunk, images)]));
     let mines = MINES.map(|i| Reel::new(&files.main, i, images));
+    let strikes = STRIKES.map(|id| Reel::new(&files.main, id - 2, images));
+    let [rising, ball] = [RISING, BALL].map(|i| Reel::new(&files.main, i, images));
     let sunk_drum = Reel::new(&files.water, SUNK_DRUM, images);
     let burning: Vec<usize> = [FIZZLE, SCORCHED].into_iter().chain(FIRES).chain(SPARKS).chain(SMOKE..SMOKE + 3).collect();
     let mut burning = Reel::sheet(&files.main, &burning, images).into_iter();
@@ -763,6 +782,9 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         smoke,
         hits,
         casings,
+        strikes,
+        rising,
+        ball,
         worm,
         sight,
         arrow,
@@ -917,6 +939,8 @@ fn tick(mut arm: ResMut<Arm>, mut shown: ResMut<Shown>, mut play: ResMut<Play>, 
     play.before.extend(shown.game.world.bodies().iter().map(|b| (b.id, b.at, b.angle)));
     play.flames.clear();
     play.flames.extend(shown.game.world.flames().iter().map(|f| (f.id, f.at)));
+    play.balls.clear();
+    play.balls.extend(shown.game.world.balls().iter().map(|b| (b.id, b.at)));
     let events = shown.game.tick(&play.inputs);
     play.inputs.clear();
     play.fresh = play.events.len();
@@ -997,12 +1021,26 @@ pub fn happen(
             Event::Smoke { at, puff: Puff::Scorched, count } => {
                 (0..count).map(|_| Effect { kind: Kinds::Trail, ..still(&art.scorched, pixels(at), 0xa3d) }).collect()
             }
+            // 0x4210b0.
+            Event::Smoke { at, puff: Puff::Uppercut, count } => {
+                let at = pixels(at);
+                let puff = |_| Effect {
+                    at: at + Vec2::new(dice.jitter(), dice.jitter()) * 4.0,
+                    speed: Vec2::new(dice.jitter(), dice.jitter()),
+                    kind: Kinds::Trail,
+                    ..still(&art.rising, at, 0x51e)
+                };
+                (0..count).map(puff).collect()
+            }
+            Event::Struck { at, sprite } => {
+                STRIKES.iter().position(|&s| s == sprite).map(|n| still(&art.strikes[n], pixels(at), 0x1999)).into_iter().collect()
+            }
             // 0x448070.
             Event::Smoke { at, puff, count } => {
                 let reel = match puff {
                     Puff::Hit => &art.smoke[0],
                     Puff::Doused => &art.smoke[1],
-                    Puff::Flame | Puff::Scorched => &art.fizzle,
+                    Puff::Flame | Puff::Scorched | Puff::Uppercut => &art.fizzle,
                 };
                 wisps(reel, &mut dice, pixels(at), Kinds::Haze, count, smokes)
             }
@@ -2188,14 +2226,16 @@ mod tests {
         click(app, MouseButton::Right);
         assert_eq!((panel(app), hidden(app)), ((true, Some(Weapon::Bazooka)), false));
         let weapons = app.world().resource::<Panel>().weapons();
-        assert_eq!(weapons.iter().map(Vec::len).collect::<Vec<_>>(), [2, 3, 4, 2, 1]);
+        assert_eq!(weapons.iter().map(Vec::len).collect::<Vec<_>>(), [2, 4, 4, 4, 2, 1, 1]);
 
         // One cell with each press, not past the last row.
         for (code, weapon) in [
             (KeyCode::ArrowRight, Some(Weapon::Mortar)),
             (KeyCode::ArrowDown, Some(Weapon::ClusterBomb)),
             (KeyCode::ArrowRight, Some(Weapon::BananaBomb)),
+            (KeyCode::ArrowRight, Some(Weapon::BattleAxe)),
             (KeyCode::ArrowRight, None),
+            (KeyCode::ArrowLeft, Some(Weapon::BattleAxe)),
             (KeyCode::ArrowLeft, Some(Weapon::BananaBomb)),
             (KeyCode::ArrowUp, None),
             (KeyCode::ArrowUp, None),

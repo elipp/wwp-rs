@@ -7,6 +7,7 @@ pub mod drum;
 pub mod fixed;
 pub mod flame;
 mod gun;
+pub mod melee;
 pub mod mine;
 pub mod missile;
 pub mod rope;

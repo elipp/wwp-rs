@@ -156,12 +156,18 @@ pub fn name(weapon: Weapon) -> &'static str {
         Weapon::Grenade => "Grenade",
         Weapon::ClusterBomb => "Cluster Bomb",
         Weapon::BananaBomb => "Banana Bomb",
+        Weapon::BattleAxe => "Battle Axe",
         Weapon::Shotgun => "Shotgun",
         Weapon::Handgun => "Handgun",
         Weapon::Uzi => "Uzi",
         Weapon::Minigun => "Minigun",
+        Weapon::FirePunch => "Fire Punch",
+        Weapon::DragonBall => "Dragon Ball",
+        Weapon::SuicideBomber => "Suicide Bomber",
+        Weapon::Prod => "Prod",
         Weapon::Dynamite => "Dynamite",
         Weapon::Mine => "Mine",
+        Weapon::BaseballBat => "Baseball Bat",
         Weapon::NinjaRope => "Ninja Rope",
     }
 }

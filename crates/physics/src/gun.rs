@@ -95,7 +95,7 @@ impl World {
     fn worm_is_shot(&mut self, i: usize, hit: Hit, mut damage: i32, push: [i32; 2]) {
         let (tick, fall_damage) = (self.ticks(), self.fall_damage);
         let worm = self.worm(i);
-        if std::mem::replace(&mut worm.struck, true) || matches!(worm.state, State::Dying | State::Drowning) {
+        if std::mem::replace(&mut worm.struck, true) || matches!(worm.state, State::Dying | State::Drowning | State::Bursting) {
             return;
         }
         match hit {
@@ -103,7 +103,10 @@ impl World {
                 damage /= worm.hits + 1;
                 worm.hits += 1;
             }
-            Hit::Uzi => worm.fall_damage = fall_damage,
+            Hit::Uzi | Hit::Prod | Hit::Ball | Hit::Bat | Hit::Uppercut => worm.fall_damage = fall_damage,
+            // The last point, too.
+            Hit::Axe if worm.health > 1 => damage = worm.health * damage / 100,
+            Hit::Axe => {}
             Hit::Shotgun => worm.scorch = ONE,
             Hit::Handgun => {}
         }
