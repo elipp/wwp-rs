@@ -1277,7 +1277,7 @@ mod tests {
             assert_eq!(game(app).text().unwrap().0, Message::Weapon { weapon: Weapon::Grenade, left: Stock::UNLIMITED, fuse, bounce });
             assert!(line(app));
         }
-        updates(app, 60);
+        updates(app, 75);
         assert!(!line(app));
         press(app, window, KeyCode::Space, ButtonState::Pressed);
         updates(app, 3);

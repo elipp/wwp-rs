@@ -28,6 +28,8 @@ const ROW: f32 = 19.0;
 const BAR: f32 = 100.0;
 const NAMES: [&str; TEAMS] = ["Red", "Blue"];
 const WHITE: [u8; 4] = [255; 4];
+/// Of the line of text, in or out. s.
+const FADE: f32 = 0.18;
 
 pub struct Files {
     /// Large digits: white, red.
@@ -79,33 +81,19 @@ impl Material2d for Gauge {
     }
 }
 
-/// As in `dissolve.wesl`.
-#[derive(Asset, AsBindGroup, Clone, TypePath)]
-pub struct Dissolve {
-    #[uniform(0)]
-    phase: UVec4,
-    #[texture(1)]
-    label: Handle<Image>,
-}
-
-impl Material2d for Dissolve {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://client/dissolve.wesl".into()
-    }
-
-    fn alpha_mode(&self) -> AlphaMode2d {
-        AlphaMode2d::Blend
-    }
-}
-
-/// The line of text; what its image was made of, and its size.
+/// The line of text.
 #[derive(Component, Default)]
-pub struct Line(Option<(Option<usize>, String, Vec2)>);
+pub struct Line {
+    /// What its image was made of, and its size.
+    drawn: Option<(Option<usize>, String, Vec2)>,
+    /// 0..=1. Own timing, not the queue's phase (2-3 ticks); kept when the text changes.
+    alpha: f32,
+}
 
 #[cfg(test)]
 impl Line {
     pub fn text(&self) -> Option<&str> {
-        self.0.as_ref().map(|l| l.1.as_str())
+        self.drawn.as_ref().map(|l| l.1.as_str())
     }
 }
 
@@ -149,8 +137,7 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
     let files = std::sync::Mutex::new(Some(files));
     move |app| {
         embedded_asset!(app, "wind.wesl");
-        embedded_asset!(app, "dissolve.wesl");
-        app.add_plugins((Material2dPlugin::<Gauge>::default(), Material2dPlugin::<Dissolve>::default()))
+        app.add_plugins(Material2dPlugin::<Gauge>::default())
             .init_resource::<Wind>()
             .insert_resource(Fonts(files.lock().unwrap().take().expect("the plugin is built once")))
             .add_systems(Startup, spawn);
@@ -163,7 +150,6 @@ fn spawn(
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<Gauge>>,
-    mut dissolves: ResMut<Assets<Dissolve>>,
 ) {
     let teams = (0..TEAMS).flat_map(|t| [Item::Name(t), Item::Bar(t)]);
     for item in [Item::Clock, Item::Round].into_iter().chain(teams) {
@@ -173,14 +159,7 @@ fn spawn(
         let Img { palette, pixels } = &fonts.0.wind[i];
         images.add(view::rgba(pixels.width, pixels.height, pixels.rgba(palette)))
     });
-    let label = images.add(view::rgba(1, 1, vec![0; 4]));
-    commands.spawn((
-        Line::default(),
-        Mesh2d(meshes.add(Rectangle::from_size(Vec2::ONE))),
-        MeshMaterial2d(dissolves.add(Dissolve { phase: UVec4::ZERO, label })),
-        Transform::default(),
-        Visibility::Hidden,
-    ));
+    commands.spawn((Line::default(), Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden));
     let uniform = Uniform { size: GAUGE, ..default() };
     commands.spawn((
         Mesh2d(meshes.add(Rectangle::from_size(GAUGE))),
@@ -265,55 +244,46 @@ impl Screen {
 
 /// 0x44b580. After the camera moved.
 pub fn line(
+    time: Res<Time>,
     fonts: Res<Fonts>,
     controls: Res<Controls>,
     shown: Res<Shown>,
     window: Single<&Window>,
     camera: Single<&Transform, (With<Camera2d>, Without<Line>)>,
     mut images: ResMut<Assets<Image>>,
-    mut materials: ResMut<Assets<Dissolve>>,
-    line: Single<(&mut Line, &MeshMaterial2d<Dissolve>, &mut Transform, &mut Visibility)>,
+    line: Single<(&mut Line, &mut Sprite, &mut Transform, &mut Visibility)>,
 ) {
     let game = &shown.game;
-    let (mut line, material, mut transform, mut visibility) = line.into_inner();
+    let (mut line, mut sprite, mut transform, mut visibility) = line.into_inner();
     // Once it is over, who won stays.
-    let last = game.message().filter(|_| game.ended()).map(|m| (m, ONE));
-    let Some((message, phase)) = last.or(game.text()).filter(|&(_, phase)| phase > 0) else {
-        visibility.set_if_neq(Visibility::Hidden);
-        return;
-    };
-    let (team, text) = match message {
-        Message::Turn { team, .. } => (Some(team), format!("{}'s turn", NAMES[team])),
-        Message::Weapon { weapon: which, left, fuse, bounce } => (None, weapon(which, left, fuse, bounce)),
-        Message::Shots { team, left } => (Some(team), shots(left)),
-        Message::SuddenDeath => (None, "Sudden death!".into()),
-        Message::Won(team) => (Some(team), format!("{} wins!", NAMES[team])),
-        Message::Draw => (None, "Draw".into()),
-    };
-    let phase = UVec4::splat(phase as u32);
-    let same = line.0.as_ref().is_some_and(|l| (l.0, &l.1) == (team, &text));
-    if (!same || materials.get(&material.0).is_some_and(|m| m.phase != phase))
-        && let Some(mut material) = materials.get_mut(&material.0)
-    {
-        material.phase = phase;
-        if !same {
+    let message = game.message().filter(|_| game.ended()).or(game.text().map(|t| t.0));
+    let step = time.delta_secs() / FADE;
+    line.alpha = (line.alpha + if message.is_some() { step } else { -step }).clamp(0.0, 1.0);
+    if let Some(message) = message {
+        let (team, text) = match message {
+            Message::Turn { team, .. } => (Some(team), format!("{}'s turn", NAMES[team])),
+            Message::Weapon { weapon: which, left, fuse, bounce } => (None, weapon(which, left, fuse, bounce)),
+            Message::Shots { team, left } => (Some(team), shots(left)),
+            Message::SuddenDeath => (None, "Sudden death!".into()),
+            Message::Won(team) => (Some(team), format!("{} wins!", NAMES[team])),
+            Message::Draw => (None, "Draw".into()),
+        };
+        if !line.drawn.as_ref().is_some_and(|l| (l.0, &l.1) == (team, &text)) {
             let font = team.map_or(&fonts.0.text, |team| &fonts.0.teams[team]);
             let image = play::label(font, text.as_bytes(), WHITE);
-            line.0 = Some((team, text, image.size_f32()));
+            line.drawn = Some((team, text, image.size_f32()));
             // The old one goes with its last handle.
-            material.label = images.add(image);
+            sprite.image = images.add(image);
         }
     }
-    let size = line.0.as_ref().map_or(Vec2::ONE, |l| l.2);
+    if line.alpha == 0.0 {
+        visibility.set_if_neq(Visibility::Hidden);
+        return;
+    }
+    sprite.color = Color::WHITE.with_alpha(line.alpha);
+    let size = line.drawn.as_ref().map_or(Vec2::ONE, |l| l.2);
     let screen = Screen::new(&window, &camera, &controls);
-    let corner = screen.place(Vec2::new((screen.size.x - size.x) / 2.0, 4.0), 4.0);
-    // (A mesh's origin is its center.)
-    let to_center = Vec2::new(size.x, -size.y) / 2.0 * corner.scale.x;
-    *transform = Transform {
-        translation: corner.translation + to_center.extend(0.0),
-        scale: corner.scale * size.extend(1.0),
-        ..corner
-    };
+    *transform = screen.place(Vec2::new((screen.size.x - size.x) / 2.0, 4.0), 4.0);
     visibility.set_if_neq(Visibility::Inherited);
 }
 
