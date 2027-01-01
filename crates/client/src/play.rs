@@ -86,6 +86,10 @@ const POINTERS: usize = 16;
 /// The pointer from the view's edge, its distance's center behind it. 0x411310.
 const POINTER_IN: f32 = 48.0;
 const DISTANCE_BEHIND: f32 = 32.0;
+/// In `water.bnk`; first of four.
+const BUBBLE: usize = 0;
+/// 0x43f540.
+const MOST_BUBBLES: usize = 0x60;
 /// In `water.bnk`.
 const SUNK_BAZOOKA: usize = 28;
 const SUNK_GRENADE: usize = 30;
@@ -287,6 +291,8 @@ pub struct Art {
     /// As `DRUMS`; in water.
     drums: Vec<Reel>,
     sunk_drum: Reel,
+    /// Small to big.
+    bubbles: Vec<Reel>,
     /// As `FIRES`, `SPARKS`. In one sheet with `smoke`, `fizzle`, `scorched`.
     pub fires: Vec<Reel>,
     pub sparks: Vec<Reel>,
@@ -671,6 +677,8 @@ pub enum Kinds {
     Trail,
     /// Falls through everything, over and over.
     Casing,
+    /// 1..=4; until it is at the water line. 0x44d3a0.
+    Bubble(u8),
 }
 
 impl Kinds {
@@ -682,6 +690,8 @@ impl Kinds {
             Kinds::Trail => 0.9,
             // Between drums and flames. 0x12ff00.
             Kinds::Haze => 0.8,
+            // 0x170000.
+            Kinds::Bubble(_) => 0.7,
         }
     }
 
@@ -691,7 +701,11 @@ impl Kinds {
 
     /// Phase at which it is over.
     fn end(self) -> i32 {
-        if self == Kinds::Casing { 10 * ONE } else { ONE }
+        match self {
+            Kinds::Casing => 10 * ONE,
+            Kinds::Bubble(_) => i32::MAX,
+            _ => ONE,
+        }
     }
 }
 
@@ -739,8 +753,8 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
                     .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
                     .run_if(resource_exists::<Shown>),
             )
-            // `effects` is the only one to despawn `Effect`s; `trail` spawns them before it, `happen` in `Update`.
-            .add_systems(FixedUpdate, ((tick, drift::tick, trail, weapon_panel::tick, target::tick).chain().run_if(resource_exists::<Shown>), effects).chain());
+            // `effects` is the only one to despawn `Effect`s; `trail`, `bubble` spawn them before it, `happen` in `Update`.
+            .add_systems(FixedUpdate, ((tick, drift::tick, trail, bubble, weapon_panel::tick, target::tick).chain().run_if(resource_exists::<Shown>), effects).chain());
         // `happen` and `sync` are in `land_view`'s chain.
     }
 }
@@ -784,6 +798,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     let strikes = STRIKES.map(|id| Reel::new(&files.main, id - 2, images));
     let [rising, ball] = [RISING, BALL].map(|i| Reel::new(&files.main, i, images));
     let sunk_drum = Reel::new(&files.water, SUNK_DRUM, images);
+    let bubbles = Reel::sheet(&files.water, &[0, 1, 2, 3].map(|n| BUBBLE + n), images);
     let burning: Vec<usize> = [FIZZLE, SCORCHED].into_iter().chain(FIRES).chain(SPARKS).chain(SMOKE..SMOKE + 3).collect();
     let mut burning = Reel::sheet(&files.main, &burning, images).into_iter();
     let [fizzle, scorched] = [(); 2].map(|_| burning.next().expect("one each"));
@@ -813,6 +828,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         mines,
         drums,
         sunk_drum,
+        bubbles,
         fires,
         sparks,
         scorched,
@@ -1040,6 +1056,33 @@ fn trail(mut commands: Commands, art: Res<Art>, shown: Res<Shown>, play: Res<Pla
     }
 }
 
+/// Of what is under water: one in 4 ticks each. 0x417090 (worms), 0x413d10, 0x4106b0, 0x40e4e0, 0x40dab0.
+fn bubble(mut commands: Commands, art: Res<Art>, shown: Res<Shown>, mut dice: ResMut<Dice>, old: Query<&Effect>) {
+    let world = &shown.game.world;
+    let free = MOST_BUBBLES.saturating_sub(old.iter().filter(|e| matches!(e.kind, Kinds::Bubble(_))).count());
+    let due = |b: &&Body| b.in_water && (world.ticks() as u32).wrapping_add(b.id) % 4 == 0;
+    for body in world.bodies().iter().filter(due).take(free) {
+        let mut at = Vec2::new(body.at[0] as f32, body.at[1] as f32) / 65536.0;
+        let mut speed = Vec2::ZERO;
+        let mut sizes = 4;
+        match &body.kind {
+            Kind::Worm(worm) => {
+                speed.x = worm.facing as f32 * 3.0;
+                at += Vec2::new(speed.x, -5.0);
+            }
+            Kind::Missile(_) => sizes = 3,
+            _ => {}
+        }
+        if (at.y.floor() as i32) < world.water {
+            continue;
+        }
+        // Not the lowest bits: their period is 4.
+        let n = (dice.roll() >> 8) % sizes;
+        let effect = Effect { speed, phase: -0x189, kind: Kinds::Bubble(n as u8 + 1), ..still(&art.bubbles[n as usize], at, 0x189) };
+        commands.spawn((Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden, effect));
+    }
+}
+
 /// What the ticks did to the land, and their looks.
 pub fn happen(
     mut commands: Commands,
@@ -1185,10 +1228,12 @@ fn blast(art: &Art, dice: &mut Dice, at: Vec2, size: i32) -> Vec<Effect> {
 fn effects(
     mut commands: Commands,
     mut dice: ResMut<Dice>,
+    shown: Option<Res<Shown>>,
     mut query: Query<(Entity, &mut Effect, &mut Sprite, &mut Transform, &mut Visibility)>,
 ) {
     for (entity, mut effect, mut sprite, mut transform, mut visibility) in &mut query {
-        if effect.phase >= effect.kind.end() {
+        let surfaced = matches!(effect.kind, Kinds::Bubble(_)) && shown.as_ref().is_none_or(|s| effect.at.y.floor() as i32 <= s.game.world.water);
+        if surfaced || effect.phase >= effect.kind.end() {
             commands.entity(entity).despawn();
             continue;
         }
@@ -1214,6 +1259,10 @@ fn effects(
             // 0x44d6a0: rises.
             let push = Vec2::new(dice.jitter(), dice.jitter() - 0.15);
             effect.speed = (speed + push) * 0.95;
+        }
+        if let Kinds::Bubble(n) = effect.kind {
+            let push = Vec2::new(dice.jitter(), dice.jitter() - 0.3 * (0.6 * n as f32 + 0.4));
+            effect.speed = (speed + push) * 0.8;
         }
         if effect.kind == Kinds::Casing {
             effect.speed.y += GRAVITY as f32 / 65536.0;
