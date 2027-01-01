@@ -29,6 +29,8 @@ const BAR_ROW: f32 = 16.0;
 const BAR_GAP: f32 = 1.0;
 /// Not in a usual match.
 const SHOW_TOTALS: bool = false;
+/// The hot-seat pause's middle, from the top.
+const PAUSE: f32 = 54.0;
 /// Of the line of text, in or out. s.
 const FADE: f32 = 0.18;
 
@@ -83,6 +85,8 @@ look!(BarLook, BarUniform, "team_bar.wesl");
 pub enum Clock {
     Turn,
     Round,
+    /// The hot-seat pause. 0x44ef90.
+    Pause,
 }
 
 /// By team; its text, if it is one.
@@ -124,6 +128,8 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
                   mut bars: ResMut<Assets<BarLook>>| {
                 commands.spawn((Clock::Turn, Text::default()));
                 commands.spawn((Clock::Round, Text::default(), Place::at(BOTTOM_LEFT, Vec2::new(EDGE, -EDGE))));
+                let pause = Place { of: Vec2::new(0.5, 0.0), own: Vec2::splat(0.5), at: Vec2::new(0.0, PAUSE), ..default() };
+                commands.spawn((Clock::Pause, Text::default(), pause));
                 for team in 0..MAX_TEAMS {
                     commands.spawn((TeamRow::Name(team), Text::default()));
                     commands.spawn((TeamRow::Total(team), Text::default()));
@@ -208,7 +214,12 @@ pub fn clocks(shown: Res<Shown>, mut clocks: Query<(&Clock, &mut Text, &mut Plac
     let show_round = game.scheme.show_round;
     let team = game.active().map(|a| a.team);
     for (clock, mut text, mut place) in &mut clocks {
-        place.shown = team.is_some() && (show_round || matches!(clock, Clock::Turn));
+        place.shown = team.is_some()
+            && match clock {
+                Clock::Turn => true,
+                Clock::Round => show_round,
+                Clock::Pause => game.pause() > 0,
+            };
         let Some(team) = team.filter(|_| place.shown) else { continue };
         text.set_if_neq(match clock {
             Clock::Turn => {
@@ -220,6 +231,11 @@ pub fn clocks(shown: Res<Shown>, mut clocks: Query<(&Clock, &mut Text, &mut Plac
             Clock::Round => {
                 let s = (game.round() + 999) / 1000;
                 Text { face: Face::Digits, text: format!("{:02}:{:02}", s / 60, s % 60), border: WHITE }
+            }
+            Clock::Pause => {
+                let color = (ui::blink(game.world.ticks()) != 0).then(|| shown.color(team));
+                let text = format!("{} : {} Sec", shown.teams[team].name, (game.pause() + 999) / 1000);
+                Text { face: Face::Med(color), text, border: GREY }
             }
         });
     }

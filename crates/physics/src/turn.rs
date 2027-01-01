@@ -321,6 +321,11 @@ impl Game {
         self.clock
     }
 
+    /// Left of the hot-seat pause. ms. `Task_Team` +0x74.
+    pub fn pause(&self) -> i32 {
+        self.pause
+    }
+
     pub fn round(&self) -> i32 {
         self.round
     }

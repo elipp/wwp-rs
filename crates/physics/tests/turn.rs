@@ -142,11 +142,13 @@ fn only_the_active_one_obeys() {
 fn the_hot_seat_pause_holds_the_clock() {
     let mut game = game_at(Scheme::default(), 0, &[&[200], &[600]]);
     begin(&mut game);
+    assert!(game.pause() > 4000);
     assert_eq!(until(&mut game, 400, |g| g.clock() < 45_000), 250);
+    assert_eq!(game.pause(), 0);
     let mut game = game_at(Scheme::default(), 0, &[&[200], &[600]]);
     begin(&mut game);
     act(&mut game, Act::Right);
-    assert_eq!(game.clock(), 45_000 - 20);
+    assert_eq!((game.clock(), game.pause()), (45_000 - 20, 0));
 }
 
 /// Throws to the right; the tick after `State::Done`.
