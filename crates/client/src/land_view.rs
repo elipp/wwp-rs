@@ -1,6 +1,6 @@
 //! A map with worms on it. Arrows: walk, aim, Enter, Backspace: jump (again while crouching: back, backflip),
 //! F1: bazooka, mortar, F2: grenade, cluster bomb, banana bomb (again: the next one), Space: power, fire, 1..5: fuse, G: bounce, Tab: next worm (if the scheme lets it),
-//! W: put it at the cursor. Hold left and pull: throw from nowhere, E: explode at the cursor, [ ]: its size, N/P: map, T: theme, B: indestructible
+//! W: put it at the cursor. E: explode at the cursor, [ ]: its size, N/P: map, T: theme, B: indestructible
 //! borders, R: new round,
 //! M: show the solid mask, right: weapons, middle drag: pan, wheel: zoom.
 

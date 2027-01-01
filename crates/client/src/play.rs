@@ -18,7 +18,6 @@ use land::Land;
 use physics::anim::{INFOS, REVERSED};
 use physics::body::{Body, Kind};
 use physics::fixed::{ONE, cos, div, mul, sin};
-use physics::missile::Throw;
 use physics::shape::{self, Shape};
 use physics::turn::{Game, Scheme};
 use physics::weapon::{Faces, Stock, Weapon};
@@ -69,10 +68,6 @@ const SUNK_BANANA: usize = 50;
 const SUNK_DYNAMITE: usize = 62;
 const SUNK_GRAVE: usize = 5;
 const GRAVES: usize = 6;
-/// Of the power, a tick.
-const CHARGE: i32 = 0x369;
-/// Game pixels at full power.
-const BAR: f32 = 64.0;
 /// Top left of the fuse's, from the body: the center is at (-18, 18).
 const LABEL: Vec2 = Vec2::new(-25.0, 26.0);
 /// Center of a worm's health above it.
@@ -235,18 +230,9 @@ pub struct Arm {
     pub bounce: i32,
 }
 
-struct Charge {
-    /// World.
-    from: Vec2,
-    to: Vec2,
-    power: i32,
-    released: bool,
-}
-
 /// New with each map.
 #[derive(Resource, Default)]
 pub struct Play {
-    charge: Option<Charge>,
     inputs: Vec<Input>,
     events: Vec<Event>,
     /// Id, position and angle of the bodies before the last tick.
@@ -382,9 +368,6 @@ pub enum Hud {
     Dot(i32),
 }
 
-#[derive(Component)]
-pub struct PowerBar;
-
 /// At a missile outside the map, by number; always there, hidden if not needed.
 #[derive(Component)]
 pub enum Pointer {
@@ -461,13 +444,6 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
             .init_resource::<Dice>()
             .add_systems(Startup, move |mut commands: Commands, mut images: ResMut<Assets<Image>>| {
                 commands.insert_resource(art(&files, &mut images));
-                commands.spawn((
-                    PowerBar,
-                    Sprite::from_color(Color::srgb(1.0, 0.3, 0.1), Vec2::ONE),
-                    Anchor::CENTER_LEFT,
-                    Transform::from_xyz(0.0, 0.0, 3.0),
-                    Visibility::Hidden,
-                ));
                 for hud in [Hud::Sight, Hud::Arrow].into_iter().chain((0..DOTS).map(Hud::Dot)) {
                     commands.spawn((hud, Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden));
                 }
@@ -609,7 +585,6 @@ fn to_game(at: Vec2) -> [i32; 2] {
 /// Before the ticks of the frame. The camera is still where the last frame showed it.
 fn aim(
     keys: Res<ButtonInput<KeyCode>>,
-    buttons: Res<ButtonInput<MouseButton>>,
     window: Single<&Window>,
     camera: Single<&Transform, With<Camera2d>>,
     shown: Res<Shown>,
@@ -640,19 +615,12 @@ fn aim(
         arm.bounce = 90 - arm.bounce;
     }
     let cursor = view::cursor(&window).map(|c| camera.translation.truncate() + c / controls.zoom);
-    if let Some(at) = cursor {
-        if keys.just_pressed(KeyCode::KeyE) {
-            play.inputs.push(Input::Explode { at: to_game(at), size: controls.size });
-        }
-        if buttons.just_pressed(MouseButton::Left) && !panel.takes_input && arm.weapon.row().shell().is_some() {
-            play.charge = Some(Charge { from: at, to: at, power: 0, released: false });
-        }
+    if keys.just_pressed(KeyCode::KeyE)
+        && let Some(at) = cursor
+    {
+        play.inputs.push(Input::Explode { at: to_game(at), size: controls.size });
     }
     command(&keys, cursor, &arm, chosen, panel.takes_input, &shown.game, &mut controls, &mut play);
-    if let Some(charge) = &mut play.charge {
-        charge.to = cursor.unwrap_or(charge.to);
-        charge.released |= !buttons.pressed(MouseButton::Left);
-    }
 }
 
 /// The active worm's keys.
@@ -723,25 +691,6 @@ fn command(
 
 fn tick(mut arm: ResMut<Arm>, mut shown: ResMut<Shown>, mut play: ResMut<Play>, mut wind: ResMut<hud::Wind>) {
     let play = &mut *play;
-    if let Some(charge) = &mut play.charge {
-        if !charge.released {
-            charge.power = (charge.power + CHARGE).min(ONE);
-        }
-        // At full power it fires by itself.
-        if charge.released || charge.power == ONE {
-            let way = charge.to - charge.from;
-            play.inputs.push(Input::Throw(Throw {
-                weapon: arm.weapon,
-                at: to_game(charge.from),
-                // (atan2(0, 0) = 0: up.)
-                angle: (way.x.atan2(way.y) / std::f32::consts::TAU * 65536.0) as i32,
-                power: charge.power,
-                fuse: arm.fuse * 1000,
-                bounce: arm.bounce,
-            }));
-            play.charge = None;
-        }
-    }
     let tapped = std::mem::take(&mut play.tapped);
     for (k, act) in [Act::Left, Act::Right, Act::Up, Act::Down].into_iter().enumerate() {
         if (play.held[k] || tapped[k])
@@ -980,13 +929,12 @@ pub fn sync(
     play: Res<Play>,
     mut looks: Query<
         (Entity, &mut Looks, &mut Sprite, &mut Transform),
-        (Without<Label>, Without<PowerBar>, Without<Hud>),
+        (Without<Label>, Without<Hud>),
     >,
     mut labels: Query<
         (&ChildOf, &Label, &mut Sprite, &mut Transform, &mut Visibility),
-        (Without<PowerBar>, Without<Hud>),
+        Without<Hud>,
     >,
-    mut bar: Single<(&mut Sprite, &mut Transform, &mut Visibility), (With<PowerBar>, Without<Hud>)>,
     mut hud: Query<(&Hud, &mut Sprite, &mut Transform, &mut Visibility)>,
 ) {
     let bodies = shown.game.world.bodies();
@@ -1119,14 +1067,6 @@ pub fn sync(
             transform.translation = (at + if flip { frame.mirrored } else { frame.offset }).extend(z);
         }
     }
-
-    let (sprite, transform, visibility) = &mut *bar;
-    visibility.set_if_neq(if play.charge.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-    if let Some(charge) = &play.charge {
-        sprite.custom_size = Some(Vec2::new(BAR * charge.power as f32 / 65536.0, 3.0));
-        transform.translation = charge.from.extend(3.0);
-        transform.rotation = Quat::from_rotation_z((charge.to - charge.from).to_angle());
-    }
 }
 
 /// Missiles that are over the map's top or beside it, and out of view. After the camera moved. 0x411310.
@@ -1199,6 +1139,7 @@ mod tests {
     use bevy::input::mouse::MouseButtonInput;
     use bevy::time::TimeUpdateStrategy;
     use bevy::window::PrimaryWindow;
+    use physics::missile::Throw;
     use physics::turn::Message;
 
     use super::*;
@@ -1208,10 +1149,6 @@ mod tests {
 
     fn count<C: Component>(app: &mut App) -> usize {
         app.world_mut().query::<&C>().iter(app.world()).count()
-    }
-
-    fn click(app: &mut App, window: Entity, state: ButtonState) {
-        app.world_mut().write_message(MouseButtonInput { button: MouseButton::Left, state, window });
     }
 
     fn key(app: &mut App, window: Entity, key_code: KeyCode) {
@@ -1261,6 +1198,17 @@ mod tests {
         physics(app).bodies().iter().filter(|b| matches!(b.kind, Kind::Missile(_))).count()
     }
 
+    /// Straight up from the sky, at the cursor.
+    fn throw(app: &mut App, weapon: Weapon, fuse: i32, power: i32) {
+        let window = app.world_mut().query::<&Window>().single(app.world()).unwrap();
+        let cursor = view::cursor(window).unwrap();
+        let mut camera = app.world_mut().query_filtered::<&Transform, With<Camera2d>>();
+        let camera = camera.single(app.world()).unwrap().translation.truncate();
+        let at = to_game(camera + cursor / app.world().resource::<Controls>().zoom);
+        let throw = Throw { weapon, at, angle: 0, power, fuse, bounce: 30 };
+        app.world_mut().resource_mut::<Play>().inputs.push(Input::Throw(throw));
+    }
+
     /// The entities are those of the bodies.
     fn assert_synced(app: &mut App) {
         let mut shown: Vec<u32> = app.world_mut().query::<&Looks>().iter(app.world()).map(|l| l.body).collect();
@@ -1276,11 +1224,7 @@ mod tests {
         let Some((mut app, window)) = app() else { return };
         let app = &mut app;
 
-        key(app, window, KeyCode::F2);
-        click(app, window, ButtonState::Pressed);
-        updates(app, 10);
-        assert_eq!((missiles(app), app.world().resource::<Play>().charge.is_some()), (0, true));
-        click(app, window, ButtonState::Released);
+        throw(app, Weapon::Grenade, 3000, 0x2000);
         updates(app, 2);
         assert_eq!(missiles(app), 1);
         assert_synced(app);
@@ -1297,10 +1241,7 @@ mod tests {
         assert_eq!(count::<Effect>(app), 0);
 
         // The map changes while one flies and another explodes.
-        key(app, window, KeyCode::F2);
-        click(app, window, ButtonState::Pressed);
-        app.update();
-        click(app, window, ButtonState::Released);
+        throw(app, Weapon::Grenade, 3000, 0x369);
         app.update();
         key(app, window, KeyCode::KeyE);
         assert_eq!(missiles(app), 1);
@@ -1442,10 +1383,7 @@ mod tests {
             updates(app, 2);
             assert_eq!(selected(app).worm().unwrap().weapon, weapon);
         }
-        key(app, window, KeyCode::Digit1);
-        click(app, window, ButtonState::Pressed);
-        updates(app, 10);
-        click(app, window, ButtonState::Released);
+        throw(app, Weapon::BananaBomb, 1000, 0x2000);
         let mut most = 0;
         for _ in 0..600 {
             app.update();
@@ -1455,7 +1393,7 @@ mod tests {
         assert_eq!((most, missiles(app)), (5, 0));
     }
 
-    /// F3's row; an uzi's casings fall and go, a drag throws nothing.
+    /// F3's row; an uzi's casings fall and go.
     #[test]
     fn needs_game_guns_are_shown() {
         let Some((mut app, window)) = app() else { return };
@@ -1469,10 +1407,6 @@ mod tests {
             updates(app, 2);
             assert_eq!((selected(app).worm().unwrap().weapon, app.world().resource::<Arm>().weapon), (weapon, weapon));
         }
-        click(app, window, ButtonState::Pressed);
-        updates(app, 2);
-        assert!(app.world().resource::<Play>().charge.is_none());
-        click(app, window, ButtonState::Released);
         let casings = |app: &mut App| {
             let mut query = app.world_mut().query::<&Effect>();
             query.iter(app.world()).filter(|e| e.kind == Kinds::Casing).count()
@@ -1493,7 +1427,7 @@ mod tests {
         assert_eq!((casings(app), missiles(app)), (0, 0));
     }
 
-    /// F5's row: no crosshair and nothing thrown by a drag; the stick burns down, the mine blinks, a dud smokes.
+    /// F5's row: no crosshair; the stick burns down, the mine blinks, a dud smokes.
     #[test]
     fn needs_game_dynamite_and_mines_are_shown() {
         let Some((mut app, window)) = app() else { return };
@@ -1660,7 +1594,7 @@ mod tests {
     /// Straight up from the sky: an arrow at the view's top while it is above, then none.
     #[test]
     fn needs_game_a_missile_above_the_map_is_pointed_at() {
-        let Some((mut app, window)) = app() else { return };
+        let Some((mut app, _)) = app() else { return };
         let app = &mut app;
         let shown = |app: &mut App| {
             let mut query = app.world_mut().query::<(&Pointer, &Transform, &Visibility)>();
@@ -1668,8 +1602,7 @@ mod tests {
             shown.map(|(p, t, _)| (matches!(p, Pointer::Arrow(_)), t.translation.truncate())).collect::<Vec<_>>()
         };
         app.world_mut().resource_mut::<Shown>().game.world.wind = 0;
-        click(app, window, ButtonState::Pressed);
-        // At full power it goes by itself.
+        throw(app, Weapon::Bazooka, 3000, ONE);
         while missiles(app) == 0 {
             assert_eq!(shown(app), []);
             app.update();
