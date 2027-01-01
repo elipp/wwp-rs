@@ -18,7 +18,7 @@ from unicorn.x86_const import *
 EXE = '/work/assets/game/app/w2.exe'
 HEAP, HEAP_SIZE, STACK, END = 0x10000000, 0x1000000, 0x20000000, 0x30000000
 W, H = 640, 400
-WEAPONS = {'bazooka': 1, 'mortar': 3, 'grenade': 6, 'cluster': 7, 'banana': 8, 'dynamite': 21}
+WEAPONS = {'bazooka': 1, 'mortar': 3, 'grenade': 6, 'cluster': 7, 'banana': 8, 'dynamite': 21, 'holy': 43}
 GUNS = {'shotgun': 11, 'handgun': 12, 'uzi': 13, 'minigun': 14}
 ANIMALS = {'sheep': 23, 'skunk': 48}
 PETROL = {'petrol': 47}
@@ -138,6 +138,7 @@ def table():
     mu.mem_write(scheme + 0xcb, bytes([10, 1, 0, 3, 75, 100, 50, 20]))
     mu.mem_write(scheme + 0x175, bytes([10, 1, 0, 3, 30, 100, 0, 10, 5]))
     mu.mem_write(scheme + 0x137, bytes([40, 2, 1, 0, 15, 75, 0, 40, 80, 100]))
+    mu.mem_write(scheme + 0x12e, bytes([0, 1, 0, 0, 100, 125, 75, 3, 0]))
     call(0x461410, 0, scheme)
 
 scape = 0

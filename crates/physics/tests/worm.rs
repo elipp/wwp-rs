@@ -468,6 +468,7 @@ fn choosing_raises_the_weapon_of_one_that_stands() {
         (Weapon::ClusterBomb, 0x148, 0x24f),
         (Weapon::BananaBomb, 0x14b, 0x252),
         (Weapon::PetrolBomb, 0x14e, 0x255),
+        (Weapon::HolyHandGrenade, 0x151, 0x258),
         (Weapon::HomingMissile, 0x1c6, 0x21f),
         (Weapon::HomingPigeon, 0x1c6, 0x21f),
         (Weapon::Mortar, 0x1c0, 0x219),

@@ -37,6 +37,7 @@ pub enum Weapon {
     PneumaticDrill = 33,
     BaseballBat = 35,
     NinjaRope = 37,
+    HolyHandGrenade = 43,
     PetrolBomb = 47,
     Skunk = 48,
 }
@@ -81,6 +82,8 @@ pub struct Shell {
     pub countdown: i32,
     /// ms; 0: the player's. +0x8c.
     pub fuse: i32,
+    /// ms it lies still after its fuse before it bursts. +0x9c, with +0x94 = 1.
+    pub(crate) rest: i32,
     /// What else it collides with. +0xa8.
     pub(crate) collides: u32,
     /// Percent; 0: the player's. +0xac.
@@ -357,6 +360,9 @@ const TOUCHED: u32 = 0x867e;
 /// Land, worms, 6, crates, 15. Neither mines nor missiles.
 const SOLID: u32 = 0x865e;
 
+/// Bit of `Shell::collides` that is no layer: each hit makes it smoke. 0x412960.
+pub(crate) const SMOKES: u32 = 1 << 28;
+
 /// As most are not.
 const HAND: Hand =
     Hand { aims: true, hold: 0, raise: 0, cock: None, shot: None, lower: None, wait: 0, swing: None, after: None, ends: &[] };
@@ -384,6 +390,7 @@ const ROCKET: Shell = Shell {
     wind: 100,
     countdown: 0,
     fuse: 9000,
+    rest: 0,
     collides: WATER,
     bounce: 1,
     friction: 0,
@@ -405,6 +412,7 @@ const BOMB: Shell = Shell {
     wind: 0,
     countdown: 5000,
     fuse: 0,
+    rest: 0,
     collides: SOLID | WATER,
     bounce: 0,
     friction: 100,
@@ -565,6 +573,24 @@ const BANANA_BOMB: Row = Row {
     lowest: 0,
     highest: ONE,
     hand: throwing(0x252, 0x14b),
+};
+
+/// Bursts once it lies still.
+const HOLY_HAND_GRENADE: Row = Row {
+    load: Load::Missile(Shell {
+        lower: 75,
+        strength: 125,
+        size: 100,
+        sprite: 0x44,
+        countdown: 3000,
+        fuse: 3000,
+        rest: 1800,
+        collides: SOLID | WATER | SMOKES,
+        bounce: 30,
+        ..BOMB
+    }),
+    hand: throwing(0x258, 0x151),
+    ..GRENADE
 };
 
 /// Bursts by touch, thrown as the grenade.
@@ -831,7 +857,7 @@ const BASEBALL_BAT: Row = Row {
 };
 
 impl Weapon {
-    pub const ALL: [Weapon; 25] = [
+    pub const ALL: [Weapon; 26] = [
         Weapon::Bazooka,
         Weapon::HomingMissile,
         Weapon::Mortar,
@@ -855,6 +881,7 @@ impl Weapon {
         Weapon::PneumaticDrill,
         Weapon::BaseballBat,
         Weapon::NinjaRope,
+        Weapon::HolyHandGrenade,
         Weapon::PetrolBomb,
         Weapon::Skunk,
     ];
@@ -891,6 +918,7 @@ impl Weapon {
                 | Mine
                 | Sheep
                 | BaseballBat
+                | HolyHandGrenade
                 | Skunk
         )
     }
@@ -920,6 +948,7 @@ impl Weapon {
             Weapon::PneumaticDrill => &PNEUMATIC_DRILL,
             Weapon::BaseballBat => &BASEBALL_BAT,
             Weapon::NinjaRope => &NINJA_ROPE,
+            Weapon::HolyHandGrenade => &HOLY_HAND_GRENADE,
             Weapon::PetrolBomb => &PETROL_BOMB,
             Weapon::Skunk => &SKUNK,
         }
@@ -1006,6 +1035,7 @@ impl Default for Stock {
             .with(Weapon::PneumaticDrill, 3)
             .with(Weapon::BaseballBat, 1)
             .with(Weapon::NinjaRope, 5)
+            .with(Weapon::HolyHandGrenade, 0)
             .with(Weapon::PetrolBomb, 2)
             .with(Weapon::Skunk, 1)
     }

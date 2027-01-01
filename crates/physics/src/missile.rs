@@ -5,8 +5,8 @@ use crate::body::{Body, FRICTION, Kind, WATER, layer};
 use crate::fixed::{ONE, cos, mul, sin};
 use crate::homing::Homing;
 use crate::shape;
-use crate::weapon::{Clusters, Faces, Shell, Weapon};
-use crate::world::World;
+use crate::weapon::{Clusters, Faces, SMOKES, Shell, Weapon};
+use crate::world::{Event, Puff, World};
 
 /// Of a throw at full power, a tick.
 pub(crate) const SPEED: i32 = 24;
@@ -39,6 +39,10 @@ pub struct Missile {
     pub animal: Option<Animal>,
     /// If its shell seeks.
     pub homing: Option<Homing>,
+    /// ms left of `Shell::rest`. +0x38c.
+    rest: i32,
+    /// Puffs due, puffs a tick. Looks only. +0x120, +0x124.
+    smoke: [i32; 2],
 }
 
 impl Missile {
@@ -64,6 +68,23 @@ impl Missile {
             Some(seek) if self.steers() => (seek.trail, seek.puff),
             _ => (shell.trail, PUFF),
         }
+    }
+
+    /// Hit something at `speed`. 0x412c50.
+    pub(crate) fn knocked(&mut self, speed: [i32; 2]) {
+        if self.shell().collides & SMOKES != 0 {
+            self.smoke[1] += (speed[0].abs() + speed[1].abs()) / 2;
+        }
+    }
+
+    /// How many puffs now. 0x412960.
+    fn puffs(&mut self) -> i32 {
+        let [due, rate] = &mut self.smoke;
+        *due += *rate;
+        *rate = (*rate - 0xccc).clamp(0, ONE);
+        let count = *due >> 16;
+        *due &= 0xffff;
+        count
     }
 
     fn steers(&self) -> bool {
@@ -96,7 +117,7 @@ pub(crate) fn thrown(
     bounce: i32,
     team: Option<usize>,
 ) -> Body {
-    let missile = Missile { weapon, cluster: false, fuse, bounce, team, hit: None, due: false, animal: None, homing: None };
+    let missile = Missile { weapon, cluster: false, fuse, bounce, team, hit: None, due: false, animal: None, homing: None, rest: 0, smoke: [0; 2] };
     flying(missile, at, direction.map(|d| mul(d, power) * SPEED))
 }
 
@@ -121,7 +142,7 @@ fn flying(missile: Missile, at: [i32; 2], speed: [i32; 2]) -> Body {
         at,
         speed,
         immune: shell.wind == 0,
-        kind: Kind::Missile(Missile { fuse: or(shell.fuse, missile.fuse), animal, ..missile }),
+        kind: Kind::Missile(Missile { fuse: or(shell.fuse, missile.fuse), animal, rest: shell.rest, smoke: [0; 2], ..missile }),
         ..Body::new(layer::MISSILE, shape::MISSILE)
     }
 }
@@ -158,8 +179,8 @@ impl World {
     pub(crate) fn update_missile(&mut self, i: usize) {
         self.stir();
         let body = &self.bodies[i];
-        let (at, in_water) = (body.at, body.in_water);
-        if body.moving() && !in_water {
+        let (at, in_water, moving) = (body.at, body.in_water, body.moving());
+        if moving && !in_water {
             // Jitter, which none here has (row +0x80 = 0).
             self.random();
             self.random();
@@ -167,14 +188,23 @@ impl World {
         let depth = self.depth();
         let Kind::Missile(missile) = &mut self.bodies[i].kind else { return };
         let mut burst = missile.hit.is_some() || missile.due || !RANGE.contains(&at[0]);
+        let count = missile.puffs();
         let mut cries = false;
         if !in_water {
-            burst |= missile.fuse == 0;
+            if missile.fuse == 0 {
+                burst |= missile.rest == 0;
+                if !moving {
+                    missile.rest = (missile.rest - TICK_MS).max(0);
+                }
+            }
             let before = missile.fuse;
             missile.fuse = (before - TICK_MS).max(0);
             cries = missile.weapon.row().cries && !missile.cluster && before >= CRY && missile.fuse < CRY;
         }
         let missile = missile.clone();
+        if count > 0 {
+            self.events.push(Event::Smoke { at, puff: Puff::Rising, count });
+        }
         if cries {
             // What it says.
             self.random();

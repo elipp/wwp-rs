@@ -43,6 +43,7 @@ fn weapon(name: &str) -> Weapon {
         "grenade" => Weapon::Grenade,
         "cluster" => Weapon::ClusterBomb,
         "banana" => Weapon::BananaBomb,
+        "holy" => Weapon::HolyHandGrenade,
         "dynamite" => Weapon::Dynamite,
         "sheep" => Weapon::Sheep,
         "skunk" => Weapon::Skunk,
@@ -159,6 +160,7 @@ fn fly(text: &str) {
                 new.wind = wind;
                 let throw = Throw { weapon, at: [x, y], angle, power, fuse, bounce, target };
                 events = new.tick(&[Input::Throw(throw)]);
+                events.retain(|e| !matches!(e, Event::Smoke { .. }));
                 events.reverse();
                 (flight, tick) = (line, 1);
                 flying = Some(new);
@@ -184,6 +186,7 @@ fn fly(text: &str) {
                     assert!(missiles(world).count() > 0, "gone at {tick}: {flight}\n{line}");
                     let inputs: &[Input] = if press && tick + 1 == expected[0] { &[Input::SetOff(None)] } else { &[] };
                     events = world.tick(inputs);
+                    events.retain(|e| !matches!(e, Event::Smoke { .. }));
                     events.reverse();
                     tick += 1;
                 }

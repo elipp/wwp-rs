@@ -1000,6 +1000,30 @@ fn a_petrol_bomb_burns_for_turns() {
     assert_eq!(worm(&game, id).health, HEALTH);
 }
 
+/// 3 s, then 1.8 s from when it lies still; the turn waits for it.
+#[test]
+fn a_holy_hand_grenade_lies_still_first() {
+    let mut game = game_at(quick(), 0, &[&[600], &[1700]]);
+    let id = begin(&mut game);
+    act(&mut game, Act::Choose(Weapon::HolyHandGrenade));
+    until(&mut game, 30, |g| worm(g, id).anim.id == 0x258);
+    act(&mut game, Act::Fire);
+    for _ in 0..40 {
+        game.tick(&[]);
+    }
+    act(&mut game, Act::Release);
+    let holy = |g: &Game| g.world.bodies().iter().find(|b| matches!(b.kind, Kind::Missile(_))).cloned();
+    until(&mut game, 20, |g| holy(g).is_some());
+    let (mut ticks, mut still) = (0, 0);
+    while let Some(body) = holy(&game) {
+        assert!(game.active().is_some() && ticks < 1500);
+        still = if body.moving() { 0 } else { still + 1 };
+        ticks += 1;
+        game.tick(&[]);
+    }
+    assert!(ticks >= 240 && still >= 90, "{ticks}, {still}");
+}
+
 /// Arms in 4 s, then goes off 3 s after a worm came near; the next turn does not wait for that.
 #[test]
 fn a_mine_waits_for_a_worm() {

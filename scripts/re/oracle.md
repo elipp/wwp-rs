@@ -13,7 +13,7 @@ Addresses are `w2.exe`. Its output `crates/physics/tests/data/missiles.txt` is c
 - After a change of the generator or a new weapon: write the committed file again.
 
 ## State (2026-12-31)
-Weapons: bazooka, mortar, grenade, cluster bomb, banana bomb, dynamite. Seeds 1 (100 and 200 flights), 2..9 (250 each): no mismatch; ~900 scatters,
+Weapons: bazooka, mortar, grenade, cluster bomb, banana bomb, dynamite, holy hand grenade (only it since 2027-01-01: seeds 1 (100), 2, 3 (250 each)). Seeds 1 (100 and 200 flights), 2..9 (250 each): no mismatch; ~900 scatters,
 ~5900 bursts by touch, ~5300 bounces, 70 skips off water.
 Checked: shots (129 aims, mortar 127, both ways: start, speed, and what the table gives: fuse, bounce, friction, wind, collides), flights over
 random land with wind and water, clusters too (position, speed, angle of all missiles and logic seed every 10th tick and after each explosion;

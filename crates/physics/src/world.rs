@@ -69,8 +69,8 @@ pub enum Puff {
     Doused,
     /// 0x8f, of a burnt worm.
     Scorched,
-    /// 0x5b, behind an uppercut.
-    Uppercut,
+    /// 0x5b, behind an uppercut, from a holy hand grenade that hit something.
+    Rising,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -532,6 +532,7 @@ impl World {
         let mut walks = false;
         // 0x412c50.
         if let Kind::Missile(missile) = &mut self.bodies[i].kind {
+            missile.knocked(speed);
             if missile.shell().triggers & 1 << layer != 0 {
                 missile.hit = Some(speed);
                 return;

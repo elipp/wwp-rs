@@ -102,7 +102,7 @@ impl World {
         if !moving {
             self.set_state(i, State::Thrown);
         } else if vy < 0 {
-            self.events.push(Event::Smoke { at, puff: Puff::Uppercut, count: 1 });
+            self.events.push(Event::Smoke { at, puff: Puff::Rising, count: 1 });
             if let Load::Uppercut { blow, .. } = &self.worm(i).weapon.row().load {
                 self.blow(i, at, blow);
             }
