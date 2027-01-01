@@ -260,11 +260,12 @@ pub fn control(
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     shown: Res<Shown>,
+    controls: Res<Controls>,
     window: Single<&Window>,
     mut panel: ResMut<Panel>,
 ) {
     let game = &shown.game;
-    let may = game.choosing().filter(|_| window.focused);
+    let may = game.choosing().filter(|_| window.focused && !controls.free);
     let toggled = buttons.just_pressed(MouseButton::Right);
     panel.takes_input = panel.up;
     match may {

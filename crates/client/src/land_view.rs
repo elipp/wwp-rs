@@ -94,6 +94,8 @@ pub struct Controls {
     center: Vec2,
     /// s until it follows again.
     pub hold: f32,
+    /// The pointer was let go by Esc, until a click.
+    pub free: bool,
 }
 
 #[derive(Component)]
@@ -103,7 +105,7 @@ pub fn plugin(maps: Maps) -> impl Fn(&mut App) + Send + Sync + 'static {
     let maps = std::sync::Mutex::new(Some(maps));
     move |app| {
         app.insert_resource(maps.lock().unwrap().take().expect("the plugin is built once"))
-            .insert_resource(Controls { size: 50, mask: false, zoom: 0.0, center: Vec2::ZERO, hold: 0.0 })
+            .insert_resource(Controls { size: 50, mask: false, zoom: 0.0, center: Vec2::ZERO, hold: 0.0, free: false })
             .add_systems(Startup, |mut commands: Commands| {
                 commands.spawn(Camera2d);
             })
@@ -214,9 +216,21 @@ fn show(
 }
 
 /// The mouse moves the view, or the weapon panel's cursor. Again if it failed.
-fn grab(window: Single<(&Window, &mut CursorOptions)>) {
+fn grab(
+    keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    panel: Res<Panel>,
+    window: Single<(&Window, &mut CursorOptions)>,
+    mut controls: ResMut<Controls>,
+) {
+    // (With the panel up, Esc was to close that.)
+    if keys.just_pressed(KeyCode::Escape) && !panel.takes_input {
+        controls.free = true;
+    } else if controls.free && buttons.get_just_pressed().next().is_some() {
+        controls.free = false;
+    }
     let (window, mut cursor) = window.into_inner();
-    let held = window.focused && !TOUCH;
+    let held = window.focused && !controls.free && !TOUCH;
     let mode = if held { CursorGrabMode::Locked } else { CursorGrabMode::None };
     if cursor.visible == held || cursor.grab_mode != mode {
         cursor.visible = !held;
@@ -256,7 +270,7 @@ fn look(
     let pan = if TOUCH {
         let mut fingers = touches.iter();
         fingers.next().filter(|_| fingers.next().is_none()).map_or(Vec2::ZERO, |f| -f.delta())
-    } else if panel.takes_input || panel.up || !window.focused {
+    } else if panel.takes_input || panel.up || controls.free || !window.focused {
         Vec2::ZERO
     } else {
         motion.delta

@@ -1868,4 +1868,37 @@ mod tests {
         move_by(app, 100.0, 0.0);
         assert!(camera(app).distance(before) <= 1.0);
     }
+
+    /// Esc closes the panel first; the click that holds the pointer again does nothing else.
+    #[test]
+    fn needs_game_the_pointer_is_let_go() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        selected_when_begun(app);
+        updates(app, 100);
+        let click = |app: &mut App| {
+            for state in [ButtonState::Pressed, ButtonState::Released] {
+                app.world_mut().write_message(MouseButtonInput { button: MouseButton::Right, state, window });
+                app.update();
+            }
+        };
+        let now = |app: &mut App| {
+            let mut query = app.world_mut().query::<&bevy::window::CursorOptions>();
+            let free = query.single(app.world()).unwrap().visible;
+            (free, app.world().resource::<Panel>().is_up())
+        };
+        click(app);
+        assert_eq!(now(app), (false, true));
+        key(app, window, KeyCode::Escape);
+        assert_eq!(now(app), (false, false));
+        key(app, window, KeyCode::Escape);
+        assert_eq!(now(app), (true, false));
+        app.world_mut().write_message(bevy::input::mouse::MouseMotion { delta: Vec2::new(50.0, 0.0) });
+        app.update();
+        assert_eq!(app.world().resource::<Controls>().hold, 0.0);
+        click(app);
+        assert_eq!(now(app), (false, false));
+        click(app);
+        assert_eq!(now(app), (false, true));
+    }
 }
