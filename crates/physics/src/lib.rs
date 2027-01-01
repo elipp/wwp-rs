@@ -2,6 +2,7 @@
 //! No looks in here; the logic random is part of the state, so its calls are kept even where the result is unused.
 
 pub mod anim;
+pub mod animal;
 pub mod body;
 mod drill;
 pub mod drum;

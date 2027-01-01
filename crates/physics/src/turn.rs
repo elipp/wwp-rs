@@ -396,7 +396,14 @@ impl Game {
         let mut chosen = None;
         for input in inputs {
             match input {
-                Input::Worm { act: Act::Place(_), .. } | Input::Throw(_) | Input::Explode { .. } => {}
+                Input::Worm { act: Act::Place(_), .. } | Input::Throw(_) | Input::Explode { .. } | Input::SetOff(_) => {}
+                // Also once the worm is out of control. 0x4513b0.
+                &Input::Worm { id, act: Act::Fire }
+                    if let Some(active) = self.active.filter(|a| a.worm == id && self.world.obeys(Some(a.team))) =>
+                {
+                    passed.push(Input::SetOff(Some(active.team)));
+                    continue;
+                }
                 &Input::Worm { id, act } => {
                     let active = self.active.is_some_and(|a| a.worm == id);
                     if !active || !self.body(id).is_some_and(|(_, w)| w.control) {

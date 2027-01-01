@@ -32,12 +32,15 @@ Gas (`oracle.py gas COUNT SEED`, `gas.txt`, `GAS`, test in `gas.rs`): a suicide 
 bodies that don't move. Seeds 1 (20), 2, 3 (60 each): no mismatch. The blast's push on a body at rest (0x40a2d0; needs game+0x600 = 1): 14 places by hand, the
 same. Not checked: how a worm slides after it, the comments' randoms.
 
+Animals (`oracle.py animals COUNT SEED`, `animals.txt`, `ANIMALS`, test in `reference.rs`): sheep and skunks walking, hopping, turning, in water, set off by
+fire, place, facing, phase, fuse, gas. Seeds 1 (30), 2..7 (120 each): no mismatch. Not checked: hitting bodies, let go in a jump, the turn's end.
+
 ## How the original is run
 - Image at 0x400000, stack, heap; page 0 is mapped because fs:[0] (exception list) lands there. FPU control word 0x27f. Imports are not
   resolved: whatever reaches one has to be stubbed.
 - Real: table 0x461410; aim 0x41e6b0, launch 0x421f20; mask constructor 0x4933c0; `CollisionManager` 0x407c30, registering 0x407df0;
   `Task_Missile` 0x4133f0, clusters 0x4139d0, destructor 0x414620, craters 0x492ff0 (circles 0x492120). The missiles' parent is a real
-  `Task_Filter` (0x447d00, index 0x17), its children are the missiles alive.
+  `Task_Filter` (0x447d00, index 0x17; passes on only messages given to 0x447d90), its children are the missiles alive.
   One tick: 0x408750 (steps), 0x447c50 message 3 to the parent (updates 0x413d10), 0x4383e0 and 0x4082a0 (close holes), then tick (game+0x5d8) += 1.
   In the first tick: constructor, then update, no step. The parent reads its count anew (0x447ae0): clusters are updated in the tick they are born.
 - Stubs, `stub(address, bytes of arguments, f)`: malloc 0x5e052e, free 0x5e0539, bubbles 0x43f540,
@@ -58,6 +61,9 @@ same. Not checked: how a worm slides after it, the comments' randoms.
     burst tick x y size strength limit          each explosion, before that tick's `at` or `end`
     at tick seed (x y vx vy angle)...           all missiles, in the order they came
     end tick seed                               the last one is gone
+    press tick                                  message 0x2d before that tick's update (animals)
+    looks tick (facing phase fuse loose)...
+    gas tick (x y phase)...
 
 ## When it differs
 - Only the seed: a logic random (0x432570) more or less. Find the tick between the last two `at` lines (print each tick instead of each

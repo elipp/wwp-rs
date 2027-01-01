@@ -1278,7 +1278,7 @@ impl World {
 
     /// 0x421f20 with row +0x2c = 2.
     fn put_down(&mut self, i: usize) {
-        let Body { at, speed: [_, vy], .. } = self.bodies[i];
+        let Body { id, at, speed: [_, vy], .. } = self.bodies[i];
         let worm = self.worm(i);
         let (row, direction) = (worm.weapon.row(), worm.direction(AHEAD));
         let mut speed = direction.map(|d| mul(d, worm.power) * SPEED);
@@ -1292,7 +1292,13 @@ impl World {
             }
             _ => {
                 let missile = thrown(worm.weapon, at, direction, worm.power, worm.fuse, worm.bounce, Some(worm.team));
-                self.launch(Body { speed, ..missile });
+                let mut laid = Body { speed, ..missile };
+                if let Kind::Missile(missile) = &mut laid.kind
+                    && let Some(animal) = &mut missile.animal
+                {
+                    animal.by = Some(id);
+                }
+                self.launch(laid);
             }
         }
     }

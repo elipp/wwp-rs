@@ -5,6 +5,7 @@
 #   ... oracle.py flames COUNT SEED > FILE   (for crates/physics/src/flame.rs)
 #   ... oracle.py ropes COUNT SEED > FILE    (for crates/physics/src/rope.rs)
 #   ... oracle.py gas COUNT SEED > FILE      (for crates/physics/src/gas.rs)
+#   ... oracle.py animals COUNT SEED > FILE  (for crates/physics/src/animal.rs)
 # Real: weapons' table 0x461410, aim 0x41e6b0, launch 0x421f20, constructor 0x4133f0, step 0x408750 with masks, the missiles' parent
 # (Task_Filter, 0x447ae0) with update 0x413d10, clusters 0x4139d0, destructor 0x414620, craters 0x492ff0.
 # Faked: malloc, messages (0x438150; explosions are noted and dig), effects, sounds of the worm, the fuse's label, the game's struct.
@@ -17,6 +18,7 @@ HEAP, HEAP_SIZE, STACK, END = 0x10000000, 0x1000000, 0x20000000, 0x30000000
 W, H = 640, 400
 WEAPONS = {'bazooka': 1, 'mortar': 3, 'grenade': 6, 'cluster': 7, 'banana': 8, 'dynamite': 21}
 GUNS = {'shotgun': 11, 'handgun': 12, 'uzi': 13, 'minigun': 14}
+ANIMALS = {'sheep': 23, 'skunk': 48}
 GRAVITY = 0x3d70
 s32 = lambda v: (v & 0xffffffff) - ((v & 0x80000000) << 1)
 
@@ -127,6 +129,8 @@ def table():
     mu.mem_write(scheme + 0x8d, bytes([10, 1, 0, 0, 5, 100, 20, 20, 25]))
     mu.mem_write(scheme + 0xbb, bytes([10, 1, 0, 5, 75, 100, 50, 5]))
     mu.mem_write(scheme + 0xc3, bytes([10, 1, 0, 5, 50, 100, 50, 4]))
+    mu.mem_write(scheme + 0xcb, bytes([10, 1, 0, 3, 75, 100, 50, 20]))
+    mu.mem_write(scheme + 0x175, bytes([10, 1, 0, 3, 30, 100, 0, 10, 5]))
     call(0x461410, 0, scheme)
 
 scape = 0
@@ -142,7 +146,7 @@ def bitmap():
     put(image, 0x8152cc)
     return image
 
-row = lambda weapon: 0xa1dd08 + {**WEAPONS, **GUNS}[weapon] * 0x1d4
+row = lambda weapon: 0xa1dd08 + {**WEAPONS, **GUNS, **ANIMALS}[weapon] * 0x1d4
 
 class Game:
     def __init__(self, rects, water, wind, seed):
@@ -709,7 +713,70 @@ def gas(count, seed):
                 print('at', n, game.seed(), *(v for c in clouds for v in get(c + 0x38, 2) + [get(c + 0x48)]))
             if not clouds: break
 
-if sys.argv[1] == 'gas': gas(int(sys.argv[2]), int(sys.argv[3]))
+# Sheep and skunks: as `flight`, set off by message 0x2d (no team: 0), with the gas. Not: what the thrower's state does.
+def animal(rng, rects):
+    weapon = rng.choice(list(ANIMALS))
+    x, y = rng.randint(10 << 16, W - 10 << 16), rng.randint(-50 << 16, 300 << 16)
+    angle = rng.randint(0, 0xffff)
+    power = rng.choice((0xccc, 0xccc, 0, rng.randint(0, 0x10000)))
+    wind = rng.choice((0, rng.randint(-0x8000, 0x8000)))
+    water = rng.choice((10000, 10000, 10000, rng.randint(200, H)))
+    seed = rng.getrandbits(32)
+    presses = set(rng.randint(2, 900) for _ in range(rng.choice((0, 0, 1, 2))))
+    game = Game(rects, water, wind, seed)
+    mu.mem_write(0x433820, b'\xb8' + struct.pack('<I', game.parent) + b'\xc2\x08\0')  # find_task
+    call(0x447d90, game.parent, 0x2d)
+    speed = [cdecl_free_mul(d, power) * 24 for d in direction(angle)]
+    print('flight', weapon, x, y, angle, power, 3000, 30, wind, water, seed)
+    data = alloc(16)
+    for tick in range(1, 3000):
+        blasts.clear()
+        if tick == 1: game.launch(weapon, [x, y], speed, 30, 3000)
+        else: game.step()
+        if tick in presses:
+            print('press', tick)
+            call(0x447c50, game.parent, 0, 0x2d, 4, data)
+        game.update()
+        game.after()
+        for b in blasts: print('burst', tick, *b)
+        left = [m for m in game.missiles() if get(m + 0x24) == 0xb]
+        clouds = [m for m in game.missiles() if get(m + 0x24) == 0x19]
+        if left and (tick % 20 == 1 or blasts):
+            print('at', tick, game.seed(), *(v for m in left for v in get(m + 0x84, 2) + get(m + 0x90, 2) + [get(m + 0x8c)]))
+            print('looks', tick, *(v for m in left for v in (get(m + 0x3dc), get(m + 0x3f0) & 0xffff, get(m + 0x388), get(m + 0x3b8))))
+            if clouds: print('gas', tick, *(v for c in clouds for v in get(c + 0x38, 2) + [get(c + 0x48)]))
+        if not left:
+            print('end', tick, game.seed())
+            return weapon, 'burst' if blasts else 'gone', 'pressed' if presses else ''
+    raise Exception('it never ends')
+
+def animals(count, seed):
+    rng = random.Random(seed)
+    table()
+    landscape()
+    stub(0x43f150, 0x14, lambda *_: 0)
+    stub(0x43f1c0, 4, lambda *_: 0)
+    stub(0x40a0d0, 0x10, lambda *_: 0)
+    watch(0x411fa0, 'hops')
+    watch(0x412535, 'turns at a wall')
+    watch(0x41260f, 'too low to hop')
+    watch(0x41255d, 'at the water')
+    watch(0x412f10, 'turns in the air')
+    watch(0x412d64, 'lands')
+    watch(0x44c8b0, 'clouds')
+    print('# By scripts/re/py/oracle.py animals', count, seed, 'from w2.exe\'s own code.')
+    print('size', W, H)
+    seen = {}
+    for n in range(count):
+        if n % 10 == 0:
+            rects = terrain(rng)
+            print('land', *(v for r in rects for v in r))
+        end = animal(rng, rects)
+        seen[end] = seen.get(end, 0) + 1
+    print(seen, hits, file=sys.stderr)
+
+if sys.argv[1] == 'animals': animals(int(sys.argv[2]), int(sys.argv[3]))
+elif sys.argv[1] == 'gas': gas(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'flames': flames(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'mines': mines(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'ropes': ropes(int(sys.argv[2]), int(sys.argv[3]))

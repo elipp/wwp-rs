@@ -884,6 +884,85 @@ fn dynamite_leaves_time_to_run() {
     begin(&mut game);
 }
 
+fn animal(game: &Game) -> Option<&Body> {
+    game.world.bodies().iter().find(|b| matches!(b.kind, Kind::Missile(_)))
+}
+
+/// Walks off while its worm retreats, goes off by fire, also once the worm no longer obeys; the turn waits for it.
+#[test]
+fn a_sheep_goes_off_by_fire() {
+    for wait in [120, 400] {
+        let mut game = game(&[&[600], &[1500]]);
+        let id = lay(&mut game, Weapon::Sheep);
+        until(&mut game, 30, |g| g.retreat() > 0);
+        assert_eq!(game.retreat(), 3000);
+        for _ in 0..wait {
+            game.tick(&[]);
+        }
+        assert_eq!(worm(&game, id).control, wait < 150);
+        let at = animal(&game).unwrap().at;
+        assert!(at[0] - 600 * ONE > wait * ONE, "{at:?}");
+        let events = game.tick(&[Input::Worm { id, act: Act::Fire }]);
+        assert!(events.iter().any(|e| matches!(e, Event::Explosion { size: 75, .. })), "{events:?}");
+        assert!(animal(&game).is_none());
+        until(&mut game, 300, |g| g.active().is_none());
+        assert_eq!(worm(&game, id).health, HEALTH);
+    }
+}
+
+/// Once its turn is over (its worm was hurt), fire does nothing and it has 3 s left.
+#[test]
+fn a_sheep_without_a_turn() {
+    let mut game = game(&[&[600], &[1500]]);
+    let id = lay(&mut game, Weapon::Sheep);
+    for _ in 0..60 {
+        game.tick(&[]);
+    }
+    let at = body(&game, id).unwrap().at;
+    game.tick(&[Input::Explode { at: [at[0] - 20 * ONE, at[1]], size: 20 }]);
+    until(&mut game, 5, |g| g.active().is_none());
+    game.tick(&[Input::Worm { id, act: Act::Fire }]);
+    assert!(animal(&game).is_some());
+    let ticks = until(&mut game, 200, |g| animal(g).is_none());
+    assert!((145..155).contains(&ticks), "{ticks}");
+}
+
+/// Let go in a jump it hops off higher than the worm throws it.
+#[test]
+fn a_sheep_from_a_jump() {
+    let mut game = game(&[&[600], &[1500]]);
+    let id = begin(&mut game);
+    act(&mut game, Act::Choose(Weapon::Sheep));
+    act(&mut game, Act::JumpUp);
+    until(&mut game, 40, |g| worm(g, id).state == State::Jumping);
+    let before = body(&game, id).unwrap().speed[1];
+    act(&mut game, Act::Fire);
+    let sheep = animal(&game).unwrap().speed;
+    assert!(sheep[0] > ONE && sheep[1] < before - ONE, "{sheep:?} {before}");
+}
+
+/// 5 s of walking, or less by fire, then gas for 10 s or until fire again. Nothing is blown up in between.
+#[test]
+fn a_skunk_poisons() {
+    let mut game = game(&[&[600], &[1300]]);
+    let (id, other) = (lay(&mut game, Weapon::Skunk), 2);
+    until(&mut game, 30, |g| g.retreat() > 0);
+    act(&mut game, Act::Place([200 * ONE, 590 * ONE]));
+    let from = animal(&game).unwrap().id;
+    assert!(game.world.gas().is_empty());
+    let mut events = Vec::new();
+    while animal(&game).is_some_and(|b| b.id == from) {
+        events.extend(game.tick(&[]));
+    }
+    assert!(animal(&game).is_some() && events.is_empty(), "{events:?}");
+    until(&mut game, 500, |g| worm(g, other).sick == 5);
+    assert!(game.world.gas().len() > 30);
+    assert_eq!(worm(&game, other).health, HEALTH);
+    let events = game.tick(&[Input::Worm { id, act: Act::Fire }]);
+    assert!(events.iter().any(|e| matches!(e, Event::Explosion { size: 30, .. })), "{events:?}");
+    assert!(animal(&game).is_none());
+}
+
 /// Arms in 4 s, then goes off 3 s after a worm came near; the next turn does not wait for that.
 #[test]
 fn a_mine_waits_for_a_worm() {

@@ -10,11 +10,11 @@ use crate::play::{Art, Looks, Play};
 use crate::setup::{MAX_TEAMS, MAX_WORMS};
 use crate::ui::look;
 
-/// Before the bodies and their labels; later ones further back. Order 0x90000 + tick.
+/// Before the worms and their labels, behind missiles; later ones further back. Order 0x90000 + tick.
 const Z: f32 = 1.9;
 const APART: f32 = 1e-4;
-/// Three suicide bombers'.
-const MOST: usize = 60;
+/// Three skunks' (one a tick, 67 ticks at most).
+const MOST: usize = 201;
 /// Just before its worm.
 const OVER: f32 = 1e-3;
 
@@ -66,7 +66,7 @@ pub fn draw(
     let part = time.overstep_fraction();
     let gas = shown.game.world.gas();
     for (cloud, mut sprite, mut transform, mut visibility) in &mut clouds {
-        let what = gas.get(cloud.0).and_then(|gas| Some((art.gas.at(gas.phase)?, play.place_gas(gas, part))));
+        let what = gas.get(cloud.0).and_then(|gas| Some((art.gas.at(gas.phase)?, play.place_gas(gas, part)?)));
         visibility.set_if_neq(if what.is_some() { Visibility::Inherited } else { Visibility::Hidden });
         let Some((frame, at)) = what else { continue };
         sprite.image = frame.image.clone();

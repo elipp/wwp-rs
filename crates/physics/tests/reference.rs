@@ -44,6 +44,8 @@ fn weapon(name: &str) -> Weapon {
         "cluster" => Weapon::ClusterBomb,
         "banana" => Weapon::BananaBomb,
         "dynamite" => Weapon::Dynamite,
+        "sheep" => Weapon::Sheep,
+        "skunk" => Weapon::Skunk,
         _ => panic!("{name}"),
     }
 }
@@ -109,7 +111,19 @@ fn shots() {
 /// explosion, and when the last one is gone.
 #[test]
 fn flights() {
-    let text = lines();
+    fly(&lines());
+}
+
+/// Sheep and skunks, also set off by hand, with the gas. `ANIMALS`: another file.
+#[test]
+fn animals() {
+    match std::env::var_os("ANIMALS") {
+        Some(path) => fly(&std::fs::read_to_string(path).unwrap()),
+        None => fly(include_str!("data/animals.txt")),
+    }
+}
+
+fn fly(text: &str) {
     let (mut size, mut rects) = ([0; 2], Vec::new());
     let (mut flight, mut tick, mut count) = ("", 0, 0);
     let mut flying: Option<World> = None;
@@ -135,15 +149,32 @@ fn flights() {
                 (flight, tick) = (line, 1);
                 flying = Some(new);
             }
-            "at" | "burst" | "end" => {
+            "looks" => {
+                let ours = missiles(flying.as_ref().unwrap()).flat_map(|b| {
+                    let Kind::Missile(m) = &b.kind else { unreachable!() };
+                    let a = m.animal.unwrap();
+                    [a.facing, a.phase, m.fuse, a.loose as i32].map(i64::from)
+                });
+                assert_eq!(ours.collect::<Vec<_>>(), numbers(words)[1..], "{flight}\n{line}");
+            }
+            "gas" => {
+                let ours = flying.as_ref().unwrap().gas().iter().flat_map(|g| [g.at[0], g.at[1], g.phase].map(i64::from));
+                assert_eq!(ours.collect::<Vec<_>>(), numbers(words)[1..], "{flight}\n{line}");
+            }
+            "at" | "burst" | "end" | "press" => {
                 let world = flying.as_mut().unwrap_or_else(|| panic!("ended early: {flight}\n{line}"));
                 let expected = numbers(words);
+                let press = what == "press";
                 while tick < expected[0] {
                     assert_eq!(events, [], "at {tick}: {flight}\n{line}");
                     assert!(missiles(world).count() > 0, "gone at {tick}: {flight}\n{line}");
-                    events = world.tick(&[]);
+                    let inputs: &[Input] = if press && tick + 1 == expected[0] { &[Input::SetOff(None)] } else { &[] };
+                    events = world.tick(inputs);
                     events.reverse();
                     tick += 1;
+                }
+                if press {
+                    continue;
                 }
                 if what == "burst" {
                     let Some(Event::Explosion { at: [x, y], size, .. }) = events.pop() else {

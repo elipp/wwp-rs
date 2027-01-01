@@ -1,5 +1,6 @@
 //! `Task_Missile` (0x4133f0, update 0x413d10), what a weapon's row says of it.
 
+use crate::animal::Animal;
 use crate::body::{Body, FRICTION, Kind, WATER, layer};
 use crate::fixed::{ONE, cos, mul, sin};
 use crate::shape;
@@ -27,6 +28,10 @@ pub struct Missile {
     pub team: Option<usize>,
     /// Its speed as it hit what sets it off: bursts in this tick's update. +0xf8, +0x3b0.
     pub(crate) hit: Option<[i32; 2]>,
+    /// Told to burst: as `hit`.
+    pub(crate) due: bool,
+    /// If its shell walks.
+    pub animal: Option<Animal>,
 }
 
 impl Missile {
@@ -60,7 +65,7 @@ pub(crate) fn thrown(
     bounce: i32,
     team: Option<usize>,
 ) -> Body {
-    let missile = Missile { weapon, cluster: false, fuse, bounce, team, hit: None };
+    let missile = Missile { weapon, cluster: false, fuse, bounce, team, hit: None, due: false, animal: None };
     flying(missile, at, direction.map(|d| mul(d, power) * SPEED))
 }
 
@@ -68,15 +73,16 @@ pub(crate) fn thrown(
 fn flying(missile: Missile, at: [i32; 2], speed: [i32; 2]) -> Body {
     let shell = missile.shell();
     let or = |own: i32, players: i32| if own == 0 { players } else { own };
+    let animal = shell.walk.as_ref().map(|_| Animal::new(at, speed, missile.animal.and_then(|a| a.by)));
     Body {
         collides: shell.triggers | shell.collides,
         wind: shell.wind * ONE / 100,
-        bounce: [0x9999, or(shell.bounce, missile.bounce) * ONE / 100],
+        bounce: [0x9999, if animal.is_some() { 0 } else { or(shell.bounce, missile.bounce) * ONE / 100 }],
         friction: FRICTION * shell.friction / 100,
         at,
         speed,
         immune: shell.wind == 0,
-        kind: Kind::Missile(Missile { fuse: or(shell.fuse, missile.fuse), ..missile }),
+        kind: Kind::Missile(Missile { fuse: or(shell.fuse, missile.fuse), animal, ..missile }),
         ..Body::new(layer::MISSILE, shape::MISSILE)
     }
 }
@@ -102,7 +108,7 @@ impl World {
         };
         if self.land.touches(&shape.mask, shape.origin, body.at) || self.bodies.iter().any(hit) {
             self.marked = None;
-            self.burst(body.at, missile);
+            self.burst(body.at, body.speed, missile);
         } else {
             self.spawn(body);
         }
@@ -120,7 +126,7 @@ impl World {
         }
         let depth = self.depth();
         let Kind::Missile(missile) = &mut self.bodies[i].kind else { return };
-        let mut burst = missile.hit.is_some() || !RANGE.contains(&at[0]);
+        let mut burst = missile.hit.is_some() || missile.due || !RANGE.contains(&at[0]);
         let mut cries = false;
         if !in_water {
             burst |= missile.fuse == 0;
@@ -135,9 +141,19 @@ impl World {
         }
         if at[1] >> 16 >= depth {
             self.bodies[i].gone = true;
-        } else if burst {
+            return;
+        }
+        let missile = if missile.animal.is_some() {
+            // (Bursts where it was before.)
+            self.update_animal(i);
+            let Kind::Missile(missile) = &self.bodies[i].kind else { return };
+            missile.clone()
+        } else {
+            missile
+        };
+        if burst {
             self.bodies[i].gone = true;
-            self.burst(at, &missile);
+            self.burst(at, self.bodies[i].speed, &missile);
         } else if in_water {
             // Sinks through everything.
             self.bodies[i].collides = WATER;
@@ -145,21 +161,23 @@ impl World {
     }
 
     /// 0x413c40.
-    fn burst(&mut self, at: [i32; 2], missile: &Missile) {
+    fn burst(&mut self, at: [i32; 2], speed: [i32; 2], missile: &Missile) {
         // How much the size varies, which is 0 (0x43f870, row +0x54).
         self.random();
         let shell = missile.shell();
         let [x, y] = at;
-        self.blast([x, y + shell.lower * shell.size / 200 * ONE], shell.size, shell.strength, shell.most);
+        if shell.size != 0 {
+            self.blast([x, y + shell.lower * shell.size / 200 * ONE], shell.size, shell.strength, shell.most);
+        }
         if let Some(clusters) = &missile.weapon.row().clusters
             && !missile.cluster
         {
-            self.scatter(at, missile, clusters);
+            self.scatter(at, speed, missile, clusters);
         }
     }
 
     /// 0x4139d0.
-    fn scatter(&mut self, [x, y]: [i32; 2], from: &Missile, clusters: &Clusters) {
+    fn scatter(&mut self, [x, y]: [i32; 2], of: [i32; 2], from: &Missile, clusters: &Clusters) {
         let middle = clusters.angle.unwrap_or_else(|| {
             let [vx, vy] = from.hit.unwrap_or_default();
             match (vy.abs() > vx.abs(), vx < 0, vy < 0) {
@@ -177,8 +195,16 @@ impl World {
             let angle = middle + clusters.spread * ((self.random() & 0xffff) as i32 - 0x8000) / 360;
             let direction = [sin(angle), -cos(angle)];
             let start = [x + direction[0] * 8, y + direction[1] * 20];
-            let missile = Missile { cluster: true, hit: None, ..from.clone() };
-            self.launch(flying(missile, start, direction.map(|d| mul(d, speed) * SPEED)));
+            let missile = Missile { cluster: true, hit: None, due: false, ..from.clone() };
+            let cluster = match &from.animal {
+                // Goes on as it was; by its speed it knows which way.
+                Some(animal) => {
+                    let vx = if of[0] == 0 { animal.facing.min(0) } else { of[0] };
+                    flying(missile, [x, y], [vx, of[1]])
+                }
+                None => flying(missile, start, direction.map(|d| mul(d, speed) * SPEED)),
+            };
+            self.launch(cluster);
         }
     }
 }

@@ -28,10 +28,12 @@ pub enum Weapon {
     Prod = 20,
     Dynamite = 21,
     Mine = 22,
+    Sheep = 23,
     BlowTorch = 32,
     PneumaticDrill = 33,
     BaseballBat = 35,
     NinjaRope = 37,
+    Skunk = 48,
 }
 
 /// What a missile's sprite shows. +0x64.
@@ -43,6 +45,8 @@ pub enum Faces {
     Angle = 1,
     /// The way it flies.
     Flight = 2,
+    /// Its own phase, `Animal::phase`.
+    Walk = 6,
 }
 
 /// Percent stay percent. Of the missile (offsets +0x44.. as here) or of its clusters (the same from +0x10c).
@@ -76,6 +80,19 @@ pub struct Shell {
     pub bounce: i32,
     /// Percent of the scheme's. +0xb0.
     pub(crate) friction: i32,
+    /// +0xa4 = 3.
+    pub walk: Option<Walk>,
+}
+
+/// Of a missile that walks: `animal`. Offsets as in `Shell`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Walk {
+    /// Its hop, degrees from straight up. +0xc4.
+    pub(crate) hop: i32,
+    /// Px it is drawn higher. -(+0xd0).
+    pub lift: i32,
+    /// What its gas does a turn, and its sprite while it lets some go. +0xd8, +0xdc.
+    pub gas: Option<(i32, usize)>,
 }
 
 /// What its burst scatters. 0x4139d0.
@@ -291,7 +308,7 @@ impl Row {
     }
 
     pub fn takes_bounce(&self) -> bool {
-        self.shell().is_some_and(|s| s.bounce == 0)
+        self.shell().is_some_and(|s| s.bounce == 0 && s.walk.is_none())
     }
 }
 
@@ -354,6 +371,7 @@ const ROCKET: Shell = Shell {
     collides: WATER,
     bounce: 1,
     friction: 0,
+    walk: None,
 };
 
 /// Bursts by its fuse.
@@ -372,6 +390,7 @@ const BOMB: Shell = Shell {
     collides: SOLID | WATER,
     bounce: 0,
     friction: 100,
+    walk: None,
 };
 
 const BAZOOKA: Row = Row {
@@ -545,6 +564,57 @@ const DYNAMITE: Row = laid(
 
 const MINE: Row = laid(Load::Mine, false, 0x190);
 
+/// Goes off by its fuse or by fire.
+const ANIMAL: Shell = Shell { faces: Faces::Walk, collides: TOUCHED | WATER, bounce: 0, friction: 0, ..BOMB };
+
+const SHEEP: Row = Row {
+    retreat: 0,
+    ..laid(
+        Load::Missile(Shell {
+            lower: 50,
+            size: 75,
+            sprite: 0xa4,
+            fuse: 20000,
+            walk: Some(Walk { hop: 25, lift: 10, gas: None }),
+            ..ANIMAL
+        }),
+        false,
+        0x163,
+    )
+};
+
+/// Its burst is none, just another one that lets gas go.
+const SKUNK: Row = Row {
+    retreat: 0,
+    clusters: Some(Clusters {
+        count: 1,
+        speed: 0,
+        slower: 0,
+        angle: Some(0),
+        spread: 0,
+        shell: Shell {
+            lower: 0,
+            size: 30,
+            sprite: 0xb8,
+            fuse: 10000,
+            walk: Some(Walk { hop: 15, lift: 4, gas: Some((5, 0xb9)) }),
+            ..ANIMAL
+        },
+    }),
+    ..laid(
+        Load::Missile(Shell {
+            lower: 0,
+            size: 0,
+            sprite: 0xb8,
+            fuse: 5000,
+            walk: Some(Walk { hop: 15, lift: 4, gas: None }),
+            ..ANIMAL
+        }),
+        false,
+        0x169,
+    )
+};
+
 const fn melee(load: Load, hand: Hand) -> Row {
     Row { retreat: 0, uses: 1, cries: false, load, clusters: None, power: None, ahead: 0, lowest: 0, highest: ONE, hand }
 }
@@ -669,7 +739,7 @@ const BASEBALL_BAT: Row = Row {
 };
 
 impl Weapon {
-    pub const ALL: [Weapon; 20] = [
+    pub const ALL: [Weapon; 22] = [
         Weapon::Bazooka,
         Weapon::Mortar,
         Weapon::Grenade,
@@ -686,10 +756,12 @@ impl Weapon {
         Weapon::Prod,
         Weapon::Dynamite,
         Weapon::Mine,
+        Weapon::Sheep,
         Weapon::BlowTorch,
         Weapon::PneumaticDrill,
         Weapon::BaseballBat,
         Weapon::NinjaRope,
+        Weapon::Skunk,
     ];
 
     /// The weapon panel's row and F key; in it they are by number. +0x04, 0x4305d0.
@@ -702,14 +774,16 @@ impl Weapon {
             21..=26 => 5,
             27..=31 => 6,
             32..=36 => 7,
-            _ => 8,
+            37..=41 => 8,
+            42..=46 => 9,
+            _ => 10,
         }
     }
 
     /// A turn may start with it unasked. +0x08.
     fn usual(self) -> bool {
         use Weapon::*;
-        !matches!(self, BananaBomb | Minigun | DragonBall | SuicideBomber | Prod | Dynamite | Mine | BaseballBat)
+        !matches!(self, BananaBomb | Minigun | DragonBall | SuicideBomber | Prod | Dynamite | Mine | Sheep | BaseballBat | Skunk)
     }
 
     pub fn row(self) -> &'static Row {
@@ -730,10 +804,12 @@ impl Weapon {
             Weapon::Prod => &PROD,
             Weapon::Dynamite => &DYNAMITE,
             Weapon::Mine => &MINE,
+            Weapon::Sheep => &SHEEP,
             Weapon::BlowTorch => &BLOW_TORCH,
             Weapon::PneumaticDrill => &PNEUMATIC_DRILL,
             Weapon::BaseballBat => &BASEBALL_BAT,
             Weapon::NinjaRope => &NINJA_ROPE,
+            Weapon::Skunk => &SKUNK,
         }
     }
 }
@@ -811,9 +887,11 @@ impl Default for Stock {
             .with(Weapon::SuicideBomber, 0)
             .with(Weapon::Dynamite, 1)
             .with(Weapon::Mine, 2)
+            .with(Weapon::Sheep, 1)
             .with(Weapon::BlowTorch, 3)
             .with(Weapon::PneumaticDrill, 3)
             .with(Weapon::BaseballBat, 1)
             .with(Weapon::NinjaRope, 5)
+            .with(Weapon::Skunk, 1)
     }
 }

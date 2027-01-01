@@ -31,6 +31,8 @@ pub enum Input {
     Worm { id: u32, act: Act },
     /// The one worm whose turn it is.
     Select(u32),
+    /// Fire, while the team has a missile that it sets off; `None`: those from nowhere. Message 0x2d.
+    SetOff(Option<usize>),
     /// Not in the game.
     Explode { at: [i32; 2], size: i32 },
 }
@@ -333,6 +335,7 @@ impl World {
                 Input::Throw(throw) => self.throw(throw),
                 &Input::Worm { id, act } => self.act(id, act),
                 &Input::Select(id) => self.select(id),
+                &Input::SetOff(team) => self.set_off(team),
                 &Input::Explode { at, size } => self.explode(at, size, 100),
             }
         }
@@ -522,21 +525,34 @@ impl World {
         body.falling = true;
     }
 
-    /// Body `i` ran into `other`. 0x40a910.
+    /// Body `i` ran into `other`.
     pub(crate) fn meet(&mut self, i: usize, other: Other, side: Side) {
         let layer = self.layer(other);
         let speed = self.bodies[i].speed;
+        let mut walks = false;
         // 0x412c50.
         if let Kind::Missile(missile) = &mut self.bodies[i].kind {
             if missile.shell().triggers & 1 << layer != 0 {
                 missile.hit = Some(speed);
                 return;
             }
-            if side == Side::Down {
+            walks = missile.animal.is_some();
+            if !walks && side == Side::Down {
                 // Whether it hops (row +0xb8: the sides, 8 = down; +0xbc: the odds, 0 here).
                 self.random();
             }
         }
+        if walks && self.animal_lands(i) {
+            return;
+        }
+        self.meet_plain(i, other, side);
+        if walks {
+            self.animal_bounced(i, speed[0], side);
+        }
+    }
+
+    /// 0x40a910.
+    fn meet_plain(&mut self, i: usize, other: Other, side: Side) {
         if let Other::Body(j) = other {
             let dealt = match self.bodies[j].kind {
                 Kind::Worm(_) => self.worm_is_hit(j, i, side),
