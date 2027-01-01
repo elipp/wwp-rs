@@ -585,7 +585,6 @@ fn to_game(at: Vec2) -> [i32; 2] {
 /// Before the ticks of the frame. The camera is still where the last frame showed it.
 fn aim(
     keys: Res<ButtonInput<KeyCode>>,
-    window: Single<&Window>,
     camera: Single<&Transform, With<Camera2d>>,
     shown: Res<Shown>,
     mut controls: ResMut<Controls>,
@@ -605,6 +604,7 @@ fn aim(
     if let Some(weapon) = chosen {
         arm.weapon = weapon;
         panel.close();
+        controls.hold = 0.0;
     }
     for (i, key) in FUSES.into_iter().enumerate() {
         if keys.just_pressed(key) {
@@ -614,25 +614,23 @@ fn aim(
     if keys.just_pressed(KeyCode::KeyG) {
         arm.bounce = 90 - arm.bounce;
     }
-    let cursor = view::cursor(&window).map(|c| camera.translation.truncate() + c / controls.zoom);
-    if keys.just_pressed(KeyCode::KeyE)
-        && let Some(at) = cursor
-    {
-        play.inputs.push(Input::Explode { at: to_game(at), size: controls.size });
+    let center = to_game(camera.translation.truncate());
+    if keys.just_pressed(KeyCode::KeyE) {
+        play.inputs.push(Input::Explode { at: center, size: controls.size });
     }
-    command(&keys, cursor, &arm, chosen, panel.takes_input, &shown.game, &mut controls, &mut play);
+    command(&keys, center, &arm, chosen, panel.takes_input, &shown.game, &mut play);
 }
 
 /// The active worm's keys.
 fn command(
     keys: &ButtonInput<KeyCode>,
-    cursor: Option<Vec2>,
+    // Of the view.
+    center: [i32; 2],
     arm: &Arm,
     chosen: Option<Weapon>,
     // The panel is up: only what sets the weapon.
     busy: bool,
     game: &Game,
-    controls: &mut Controls,
     play: &mut Play,
 ) {
     if !busy
@@ -640,7 +638,6 @@ fn command(
         && let Some(id) = game.switch()
     {
         play.inputs.push(Input::Select(id));
-        controls.follow = true;
     }
     let mut acts = Vec::new();
     if let Some(weapon) = chosen {
@@ -672,18 +669,13 @@ fn command(
     if keys.just_released(KeyCode::Space) {
         acts.push(Act::Release);
     }
-    if keys.just_pressed(KeyCode::KeyW)
-        && let Some(at) = cursor
-    {
-        acts.push(Act::Place(to_game(at)));
+    if keys.just_pressed(KeyCode::KeyW) {
+        acts.push(Act::Place(center));
     }
     play.held = ARROWS.map(|key| !busy && keys.pressed(key));
     let tapped = ARROWS.map(|key| !busy && keys.just_pressed(key));
     for (old, new) in play.tapped.iter_mut().zip(tapped) {
         *old |= new;
-    }
-    if !acts.is_empty() || play.held.contains(&true) || tapped.contains(&true) {
-        controls.follow = true;
     }
     let Some(id) = active else { return };
     play.inputs.extend(acts.into_iter().map(|act| Input::Worm { id, act }));
@@ -1182,9 +1174,7 @@ mod tests {
             .init_asset::<Mesh>()
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(20)))
             .add_plugins((crate::land_view::plugin(crate::land_view::find().unwrap()), plugin(load().unwrap())));
-        let mut window = Window { resolution: (1920, 1080).into(), ..default() };
-        // Above the map's middle, in the sky.
-        window.set_physical_cursor_position(Some((960.0, 200.0).into()));
+        let window = Window { resolution: (1920, 1080).into(), ..default() };
         let window = app.world_mut().spawn((window, PrimaryWindow)).id();
         updates(&mut app, 2);
         Some((app, window))
@@ -1198,13 +1188,11 @@ mod tests {
         physics(app).bodies().iter().filter(|b| matches!(b.kind, Kind::Missile(_))).count()
     }
 
-    /// Straight up from the sky, at the cursor.
+    /// Straight up from the sky, above the view's center.
     fn throw(app: &mut App, weapon: Weapon, fuse: i32, power: i32) {
-        let window = app.world_mut().query::<&Window>().single(app.world()).unwrap();
-        let cursor = view::cursor(window).unwrap();
         let mut camera = app.world_mut().query_filtered::<&Transform, With<Camera2d>>();
         let camera = camera.single(app.world()).unwrap().translation.truncate();
-        let at = to_game(camera + cursor / app.world().resource::<Controls>().zoom);
+        let at = to_game(camera + Vec2::Y * 340.0 / app.world().resource::<Controls>().zoom);
         let throw = Throw { weapon, at, angle: 0, power, fuse, bounce: 30 };
         app.world_mut().resource_mut::<Play>().inputs.push(Input::Throw(throw));
     }
@@ -1782,8 +1770,6 @@ mod tests {
         assert_eq!((panel(app), hidden(app)), ((true, Some(Weapon::Bazooka)), false));
         let weapons = app.world().resource::<Panel>().weapons();
         assert_eq!(weapons.iter().map(Vec::len).collect::<Vec<_>>(), [2, 3, 4, 2, 1]);
-        let free = |app: &mut App| app.world_mut().query::<&bevy::window::CursorOptions>().single(app.world()).unwrap().visible;
-        assert!(!free(app));
 
         // One cell with each press, not past the last row.
         for (code, weapon) in [
@@ -1818,7 +1804,7 @@ mod tests {
         updates(app, 2);
         assert_eq!((selected(app).id, selected(app).at, state(app)), (id, at, State::Aiming));
         assert_eq!(selected(app).worm().unwrap().weapon, Weapon::Mortar);
-        assert!(!panel(app).0 && free(app) && !hidden(app));
+        assert!(!panel(app).0 && !hidden(app));
         updates(app, 20);
         assert!(hidden(app) && app.world().resource::<Panel>().is_out());
 
@@ -1835,5 +1821,51 @@ mod tests {
         updates(app, 5);
         click(app, MouseButton::Right);
         assert!(!panel(app).0);
+    }
+
+    /// By the mouse, in the range; it follows again 2 s later, or with a weapon chosen. Not while the panel is up.
+    #[test]
+    fn needs_game_the_view_is_panned() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        selected_when_begun(app);
+        updates(app, 100);
+        let camera = |app: &mut App| {
+            let mut query = app.world_mut().query_filtered::<&Transform, With<Camera2d>>();
+            query.single(app.world()).unwrap().translation.truncate()
+        };
+        let move_by = |app: &mut App, x: f32, y: f32| {
+            app.world_mut().write_message(bevy::input::mouse::MouseMotion { delta: Vec2::new(x, y) });
+            app.update();
+        };
+        app.world_mut().resource_mut::<Controls>().zoom = 2.0;
+        updates(app, 200);
+        let from = camera(app);
+        move_by(app, 100.0, -60.0);
+        assert!((camera(app) - from).distance(Vec2::new(50.0, 30.0)) <= 1.0, "{from} {}", camera(app));
+        let panned = camera(app);
+        updates(app, 95);
+        assert_eq!(camera(app), panned);
+        updates(app, 200);
+        assert!(camera(app).distance(from) <= 1.0, "{from} {}", camera(app));
+
+        move_by(app, 400.0, 0.0);
+        let panned = camera(app);
+        key(app, window, KeyCode::F2);
+        updates(app, 5);
+        assert!(camera(app).distance(from) < panned.distance(from) - 20.0);
+
+        move_by(app, -1e6, -1e6);
+        let corner = Vec2::new(-2046.0 + 480.0, 2046.0 - 270.0);
+        assert!(camera(app).distance(corner) <= 1.0, "{}", camera(app));
+
+        updates(app, 400);
+        let button = MouseButton::Right;
+        app.world_mut().write_message(MouseButtonInput { button, state: ButtonState::Pressed, window });
+        app.update();
+        assert!(app.world().resource::<Panel>().is_up());
+        let before = camera(app);
+        move_by(app, 100.0, 0.0);
+        assert!(camera(app).distance(before) <= 1.0);
     }
 }

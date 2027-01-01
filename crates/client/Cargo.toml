@@ -10,7 +10,6 @@ dev = ["bevy/dynamic_linking", "bevy/debug"]
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = [
     "default_app",
-    "default_platform",
     "2d_api",
     "bevy_render",
     "bevy_core_pipeline",
@@ -19,3 +18,18 @@ bevy = { version = "0.20.1", default-features = false, features = [
 land = { path = "../land" }
 loader = { path = "../loader" }
 physics = { path = "../physics" }
+
+# `default_platform`, without gilrs and the desktop's on Android.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["default_platform"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+bevy = { version = "0.20.1", default-features = false, features = [
+    "std",
+    "bevy_winit",
+    "bevy_clipboard",
+    "default_font",
+    "multi_threaded",
+    "custom_cursor",
+    "sysinfo_plugin",
+] }

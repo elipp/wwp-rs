@@ -15,13 +15,27 @@ mod weapon_panel;
 
 use std::io;
 
+use bevy::log::{DEFAULT_FILTER, LogPlugin};
 use bevy::prelude::*;
 
 pub fn run() {
     let sprites = std::env::args().skip(1).any(|a| a == "sprites");
     if let Err(e) = start(sprites) {
-        eprintln!("could not read the game's files in {} (set WWP_DIR): {e}", paths::game().display());
+        // (Logged: on Android stderr goes through a thread, which the exit would cut off.)
+        error!("could not read the game's files in {} (set WWP_DIR): {e}", paths::game().display());
         std::process::exit(1);
+    }
+    // Android keeps the process, and would call `android_main` in it again.
+    #[cfg(target_os = "android")]
+    std::process::exit(0);
+}
+
+fn log_filter() -> String {
+    if cfg!(target_os = "android") {
+        // winit warns of each lifecycle callback that it doesn't pass on.
+        format!("{DEFAULT_FILTER},winit::platform_impl::android=error")
+    } else {
+        DEFAULT_FILTER.into()
     }
 }
 
@@ -30,6 +44,7 @@ fn start(sprites: bool) -> io::Result<()> {
     app.add_plugins(
         DefaultPlugins
             .set(ImagePlugin::default_nearest())
+            .set(LogPlugin { filter: log_filter(), ..default() })
             .set(WindowPlugin {
                 primary_window: Some(Window { resolution: (1280, 720).into(), ..default() }),
                 ..default()

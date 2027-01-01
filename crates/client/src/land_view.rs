@@ -1,15 +1,17 @@
 //! A map with worms on it. Arrows: walk, aim, Enter, Backspace: jump (again while crouching: back, backflip),
 //! F1: bazooka, mortar, F2: grenade, cluster bomb, banana bomb (again: the next one), Space: power, fire, 1..5: fuse, G: bounce, Tab: next worm (if the scheme lets it),
-//! W: put it at the cursor. E: explode at the cursor, [ ]: its size, N/P: map, T: theme, B: indestructible
+//! W: put it at the view's center, E: explode there, [ ]: its size, N/P: map, T: theme, B: indestructible
 //! borders, R: new round,
-//! M: show the solid mask, right: weapons, middle drag: pan, wheel: zoom.
+//! M: show the solid mask, right click: weapons, mouse: pan (a touch screen: drag), wheel: zoom.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
+use bevy::input::touch::Touches;
 use bevy::prelude::*;
 use bevy::sprite::Anchor;
+use bevy::window::{CursorGrabMode, CursorOptions};
 use land::{Borders, Land, Rect as Area};
 use loader::img;
 use loader::theme::Theme;
@@ -18,12 +20,20 @@ use physics::world::World as Physics;
 
 use crate::play::{self, Art, Play};
 use crate::view::{self, rgba};
+use crate::weapon_panel::Panel;
 use crate::{hud, rope, water, weapon_box, weapon_panel};
 
 const TILE: i32 = 128;
 const MAX_ZOOM: f32 = 16.0;
 /// How fast the camera follows: 1 / s.
 const FOLLOW: f32 = 6.0;
+/// s without following after a pan. 0x44bd50.
+const HOLD: f32 = 2.0;
+/// Panned by dragging, no pointer to hold.
+const TOUCH: bool = cfg!(target_os = "android");
+/// The view's range below the water, and its least height. 0x432e00.
+const BELOW: i32 = 160;
+const RANGE: i32 = 0x300;
 
 /// What there is to show.
 #[derive(Resource)]
@@ -82,8 +92,8 @@ pub struct Controls {
     pub zoom: f32,
     /// World.
     center: Vec2,
-    /// Until it is panned.
-    pub follow: bool,
+    /// s until it follows again.
+    pub hold: f32,
 }
 
 #[derive(Component)]
@@ -93,7 +103,7 @@ pub fn plugin(maps: Maps) -> impl Fn(&mut App) + Send + Sync + 'static {
     let maps = std::sync::Mutex::new(Some(maps));
     move |app| {
         app.insert_resource(maps.lock().unwrap().take().expect("the plugin is built once"))
-            .insert_resource(Controls { size: 50, mask: false, zoom: 0.0, center: Vec2::ZERO, follow: true })
+            .insert_resource(Controls { size: 50, mask: false, zoom: 0.0, center: Vec2::ZERO, hold: 0.0 })
             .add_systems(Startup, |mut commands: Commands| {
                 commands.spawn(Camera2d);
             })
@@ -103,6 +113,7 @@ pub fn plugin(maps: Maps) -> impl Fn(&mut App) + Send + Sync + 'static {
             .add_systems(
                 Update,
                 (
+                    grab,
                     choose,
                     show.run_if(resource_changed::<Maps>),
                     look,
@@ -198,19 +209,33 @@ fn show(
     }
     commands.insert_resource(Shown { game: play::game(world, &art.shapes), tiles, dirty: vec![map] });
     commands.insert_resource(Play::default());
-    controls.follow = true;
+    controls.hold = 0.0;
     *rounds += 1;
 }
 
+/// The mouse moves the view, or the weapon panel's cursor. Again if it failed.
+fn grab(window: Single<(&Window, &mut CursorOptions)>) {
+    let (window, mut cursor) = window.into_inner();
+    let held = window.focused && !TOUCH;
+    let mode = if held { CursorGrabMode::Locked } else { CursorGrabMode::None };
+    if cursor.visible == held || cursor.grab_mode != mode {
+        cursor.visible = !held;
+        cursor.grab_mode = mode;
+    }
+}
+
+/// 0x44bc00, 0x44bd50, 0x435ab0.
 fn look(
     time: Res<Time>,
-    buttons: Res<ButtonInput<MouseButton>>,
+    motion: Res<AccumulatedMouseMotion>,
+    touches: Res<Touches>,
+    panel: Res<Panel>,
     scroll: Res<AccumulatedMouseScroll>,
     shown: Option<Res<Shown>>,
     window: Single<&Window>,
     mut camera: Single<(&mut Projection, &mut Transform), With<Camera2d>>,
     mut controls: ResMut<Controls>,
-    mut dragged: Local<Option<Vec2>>,
+    mut active: Local<Option<u32>>,
     mut scrolled: Local<f32>,
 ) {
     let Some(shown) = shown else { return };
@@ -222,14 +247,26 @@ fn look(
     }
 
     let zoom = controls.zoom;
-    let cursor = view::cursor(&window);
-    let drag = cursor.filter(|_| buttons.pressed(MouseButton::Middle));
-    if let (Some(from), Some(to)) = (*dragged, drag) {
-        controls.center += (from - to) / zoom;
-        controls.follow &= from == to;
+    let now = shown.game.active().map(|a| a.worm);
+    if now.is_some() && now != *active {
+        controls.hold = 0.0;
     }
-    *dragged = drag;
-    if controls.follow
+    *active = now.or(*active);
+    // Logical px, y down.
+    let pan = if TOUCH {
+        let mut fingers = touches.iter();
+        fingers.next().filter(|_| fingers.next().is_none()).map_or(Vec2::ZERO, |f| -f.delta())
+    } else if panel.takes_input || panel.up || !window.focused {
+        Vec2::ZERO
+    } else {
+        motion.delta
+    };
+    controls.hold = (controls.hold - time.delta_secs()).max(0.0);
+    if pan != Vec2::ZERO {
+        controls.center += pan * Vec2::new(1.0, -1.0) * window.scale_factor() / zoom;
+        controls.hold = HOLD;
+    }
+    if controls.hold == 0.0
         && let Some(at) = play::focus(&shown.game)
     {
         // Not past the map's sides and bottom; along an axis that fits not at all.
@@ -250,10 +287,15 @@ fn look(
     let steps = scrolled.trunc();
     *scrolled -= steps;
     controls.zoom = (zoom + steps).clamp(1.0, MAX_ZOOM);
-    // What is under the cursor stays there.
-    let at = cursor.unwrap_or_default();
     let new = controls.zoom;
-    controls.center += at / zoom - at / new;
+
+    // Square but for the bottom: `top` is as far out as the sides.
+    let world = &shown.game.world;
+    let bottom = (world.water + BELOW).max(world.top + RANGE);
+    let min = Vec2::new(world.top as f32, -bottom as f32);
+    let max = Vec2::new((map.x1 - world.top) as f32, -world.top as f32);
+    let half = (window.physical_size().as_vec2() / new / 2.0).min((max - min) / 2.0);
+    controls.center = controls.center.clamp(min + half, max - half);
 
     let (projection, transform) = &mut *camera;
     view::aim(&window, new, controls.center, projection, transform);

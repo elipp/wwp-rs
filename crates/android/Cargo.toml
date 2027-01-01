@@ -1,0 +1,14 @@
+[package]
+name = "wwp-android"
+version = "0.1.0"
+edition = "2024"
+
+# `libwwp.so`, see `README.md`. Not `android`: `libandroid.so` is the system's.
+[lib]
+name = "wwp"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Without `dev`: no dynamic linking of Bevy.
+client = { path = "../client", default-features = false }
+bevy = { version = "0.20.1", default-features = false, features = ["android-game-activity"] }

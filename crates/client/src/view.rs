@@ -17,12 +17,6 @@ pub fn aim(window: &Window, zoom: f32, center: Vec2, projection: &mut Projection
     transform.translation = (((center * zoom).round() + odd) / zoom).extend(transform.translation.z);
 }
 
-/// The cursor from the window's center in physical pixels, y up.
-pub fn cursor(window: &Window) -> Option<Vec2> {
-    let at = window.physical_cursor_position()? - window.physical_size().as_vec2() / 2.0;
-    Some(Vec2::new(at.x, -at.y))
-}
-
 pub fn rgba(width: usize, height: usize, data: Vec<u8>) -> Image {
     Image::new(
         Extent3d { width: width as u32, height: height as u32, depth_or_array_layers: 1 },

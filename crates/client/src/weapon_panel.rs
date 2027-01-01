@@ -11,7 +11,6 @@ use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 use bevy::sprite::Anchor;
 use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
-use bevy::window::{CursorGrabMode, CursorOptions};
 use loader::archive::Archive;
 use loader::font::Font;
 use loader::img::{self, Img};
@@ -112,7 +111,7 @@ pub struct Text(Font);
 #[derive(Resource, Default)]
 pub struct Panel {
     /// +0xe0.
-    up: bool,
+    pub up: bool,
     /// Keys and buttons of this frame are its, not the worm's.
     pub takes_input: bool,
     /// Picked, for `play::aim`.
@@ -261,10 +260,9 @@ pub fn control(
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     shown: Res<Shown>,
-    window: Single<(&Window, &mut CursorOptions)>,
+    window: Single<&Window>,
     mut panel: ResMut<Panel>,
 ) {
-    let (window, mut cursor) = window.into_inner();
     let game = &shown.game;
     let may = game.choosing().filter(|_| window.focused);
     let toggled = buttons.just_pressed(MouseButton::Right);
@@ -277,7 +275,7 @@ pub fn control(
                 panel.close();
             } else {
                 // Physical px of a pointer that is not held.
-                let by = motion.delta * window.scale_factor() / Screen::zoom(window);
+                let by = motion.delta * window.scale_factor() / Screen::zoom(&window);
                 if by != Vec2::ZERO {
                     let at = panel.at + by;
                     panel.move_to(at);
@@ -297,11 +295,6 @@ pub fn control(
             panel.up = !panel.rows.is_empty();
         }
         Some(_) => {}
-    }
-    // Held, so that it is where it was afterwards.
-    if cursor.visible == panel.up {
-        cursor.visible = !panel.up;
-        cursor.grab_mode = if panel.up { CursorGrabMode::Locked } else { CursorGrabMode::None };
     }
 }
 

@@ -172,6 +172,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
+ "simd_cesu8",
  "thiserror 2.0.27",
 ]
 
@@ -6244,6 +6245,14 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "wwp-android"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "client",
+]
 
 [[package]]
 name = "wyz"

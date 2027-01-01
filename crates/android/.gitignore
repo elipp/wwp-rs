@@ -1,0 +1,5 @@
+.gradle/
+build/
+local.properties
+# `libwwp.so`, see README.md.
+app/src/main/jniLibs/
