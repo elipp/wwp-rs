@@ -60,6 +60,8 @@ mod anim {
     pub const FLY: u32 = 0xa0;
     pub const STAND: u32 = 0xc4;
     pub const STAND_WEAK: u32 = 0xc7;
+    /// Falling ill, being it.
+    pub const STAND_SICK: [u32; 2] = [0x139, 0xbe];
     pub const CROUCH: u32 = 0x118;
     pub const LAND: u32 = 0x11b;
     pub const LAND_HARD: u32 = 0x11e;
@@ -197,6 +199,10 @@ pub struct Worm {
     limited: i32,
     /// The damage that floats up, and its phase. +0x18c, +0x190.
     pub number: Option<(i32, i32)>,
+    /// Poison: damage a turn, 0: well. +0x154.
+    pub sick: i32,
+    /// Took some this turn. +0x150.
+    pub(crate) sickened: bool,
     /// Index of `Game::teams`.
     pub team: usize,
     /// 1..=6.
@@ -359,20 +365,24 @@ impl Worm {
         }
     }
 
-    /// Puts the weapon away first. 0x41ce30, the tables 0x925488, 0x9255c8.
+    /// Puts the weapon away first. 0x41ce30, 0x41cd10, the tables 0x925488, 0x9255c8.
     fn stand(&mut self) {
-        let id = if self.health < 30 { anim::STAND_WEAK } else { anim::STAND };
+        let ids: &[u32] = match self.health {
+            _ if self.sick != 0 => &anim::STAND_SICK,
+            ..30 => &[anim::STAND_WEAK],
+            _ => &[anim::STAND],
+        };
         let phase = self.anim.phase;
         let now = self.anim.id;
         // (It may hold another one than it has now.)
         let mut hands = Weapon::ALL.iter().map(|w| &w.row().hand);
-        if now == id || phase < ONE && hands.clone().any(|h| h.lowers(now)) {
+        if ids.contains(&now) || phase < ONE && hands.clone().any(|h| h.lowers(now)) {
             return;
         }
-        let after = hands.find_map(|h| h.lowered(now)).unwrap_or(id);
-        if after == id || phase == 0x8000 {
+        let after = hands.find_map(|h| h.lowered(now));
+        if after.is_none() || phase == 0x8000 {
             self.anim.clear();
-            self.anim.push(after);
+            after.as_ref().map_or(ids, std::slice::from_ref).iter().for_each(|&id| self.anim.push(id));
         } else {
             let near = (phase - 0x8000).abs() < 0x71c;
             self.anim.set_phase(if near { 0x8000 } else { mul(0xb333, phase) + mul(0x4ccc, 0x8000) });
@@ -429,6 +439,8 @@ impl World {
             damage: 0,
             limited: 0,
             number: None,
+            sick: 0,
+            sickened: false,
             team: 0,
             grave: 1,
             dying: false,
@@ -581,7 +593,7 @@ impl World {
                     worm.anim.push_at(cock, worm.aim);
                     worm.countdown = COCK;
                 }
-                if let Load::Bomber(_) = row.load {
+                if let Load::Bomber { .. } = row.load {
                     worm.anim.clear();
                     worm.anim.push(anim::BURST);
                 }
@@ -1164,9 +1176,9 @@ impl World {
             },
             State::Bursting => {
                 if phase >= ONE
-                    && let Load::Bomber(size) = worm.weapon.row().load
+                    && let Load::Bomber { size, poison } = worm.weapon.row().load
                 {
-                    self.burst_worm(i, size);
+                    self.burst_worm(i, size, poison);
                 }
             }
             // 0x41d1a0.
@@ -1245,7 +1257,7 @@ impl World {
             Load::Torch(_) => return self.set_state(i, State::Torching),
             Load::Drill { .. } => return self.set_state(i, State::Drilling),
             Load::Chop(_) => return self.set_state(i, State::Chopping),
-            Load::Bomber(_) => return self.set_state(i, State::Bursting),
+            Load::Bomber { .. } => return self.set_state(i, State::Bursting),
             Load::Ball(ball) => return self.throw_ball(i, ball),
             Load::Missile(_) | Load::Gun(_) | Load::Mine | Load::Rope => {}
         }

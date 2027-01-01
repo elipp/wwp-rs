@@ -28,6 +28,10 @@ Seeds 1 (100), 2..4 (200 each): no mismatch, ~125 duds. Not checked: hitting wor
 Flames and drums (`oracle.py flames COUNT SEED`, `flames.txt`, `FLAMES`, test in `flame.rs`): drums falling, set off, in water; flames' way, spreading, holes,
 burning bodies, being fanned, put out. About 4 s a case. Seeds 1 (15), 2..12 (6 each), 21..26 (8 each): no mismatch. Not checked: worms in flames.
 
+Gas (`oracle.py gas COUNT SEED`, `gas.txt`, `GAS`, test in `gas.rs`): a suicide bomber's end, its 20 clouds' way and life, whom they touch and when, among
+bodies that don't move. Seeds 1 (20), 2, 3 (60 each): no mismatch. The blast's push on a body at rest (0x40a2d0; needs game+0x600 = 1): 14 places by hand, the
+same. Not checked: how a worm slides after it, the comments' randoms.
+
 ## How the original is run
 - Image at 0x400000, stack, heap; page 0 is mapped because fs:[0] (exception list) lands there. FPU control word 0x27f. Imports are not
   resolved: whatever reaches one has to be stubbed.

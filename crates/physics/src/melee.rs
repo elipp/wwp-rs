@@ -1,5 +1,4 @@
 //! What a worm does to those beside it: no missiles, at most the dragon ball (`Task_FireBall`, 0x448db0, update 0x449100).
-//! Left out: the suicide bomber's gas (`Task_Gass`, 0x44c8b0).
 
 use crate::body::{Body, layer};
 use crate::fixed::{ONE, cos, sin};
@@ -112,8 +111,9 @@ impl World {
     }
 
     /// The worm is gone with it: no dying, no grave. 0x41d2c0.
-    pub(crate) fn burst_worm(&mut self, i: usize, size: i32) {
+    pub(crate) fn burst_worm(&mut self, i: usize, size: i32, poison: i32) {
         let at = self.bodies[i].at;
+        self.burst_gas(at, poison);
         let worm = self.worm(i);
         worm.hurt(worm.health);
         self.bodies[i].gone = true;

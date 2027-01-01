@@ -5,6 +5,7 @@ use land::{Land, Rect};
 use crate::body::{Body, Grave, Kind, POINT, Side, WATER, layer, travel};
 use crate::fixed::{ONE, div, mul, normalize, random};
 use crate::flame::Flame;
+use crate::gas::Gas;
 use crate::melee::Ball;
 use crate::mine::Bag;
 use crate::missile::Throw;
@@ -119,6 +120,8 @@ pub struct World {
     /// In the order they came.
     pub(crate) flames: Vec<Flame>,
     pub(crate) balls: Vec<Ball>,
+    /// In the order it came.
+    pub(crate) gas: Vec<Gas>,
     /// Indices of `bodies` in the order of steps and of tests within a layer; a change of layer moves one to the end.
     /// Holes close after the tick.
     slots: Vec<Option<usize>>,
@@ -145,6 +148,8 @@ pub struct World {
     pub(crate) held: Option<i32>,
     /// What the active worm fired in this tick; the rope: at its first hold. Message 0x4a.
     pub(crate) fired: Option<Weapon>,
+    /// Worms the gas got in this tick, and the comment: index below `gas::COMMENTS`.
+    pub(crate) sickened: Vec<(u32, usize)>,
     pub gravity: i32,
     pub wind: i32,
     tick: i32,
@@ -164,6 +169,7 @@ impl World {
             bodies: Vec::new(),
             flames: Vec::new(),
             balls: Vec::new(),
+            gas: Vec::new(),
             slots: Vec::new(),
             water,
             rise: None,
@@ -177,6 +183,7 @@ impl World {
             shot: false,
             held: None,
             fired: None,
+            sickened: Vec::new(),
             gravity: GRAVITY,
             wind: 0,
             tick: 0,
@@ -201,8 +208,18 @@ impl World {
         &self.balls
     }
 
+    pub fn gas(&self) -> &[Gas] {
+        &self.gas
+    }
+
     pub fn ticks(&self) -> i32 {
         self.tick
+    }
+
+    /// Only the clock.
+    #[cfg(test)]
+    pub(crate) fn pass(&mut self, ticks: i32) {
+        self.tick += ticks;
     }
 
     pub fn seed(&self) -> u32 {
@@ -283,7 +300,7 @@ impl World {
         id
     }
 
-    /// Of bodies, flames and balls.
+    /// Of bodies, flames, balls and gas.
     pub(crate) fn new_id(&mut self) -> u32 {
         self.last_id += 1;
         self.last_id
@@ -332,6 +349,7 @@ impl World {
             i += 1;
         }
         self.update_balls();
+        self.update_gas();
         // 0x44a1b0: after the missiles' parent, before the teams.
         self.update_flames();
         for i in 0..self.bodies.len() {
@@ -354,6 +372,7 @@ impl World {
     fn sweep(&mut self) {
         self.flames.retain(|f| !f.gone);
         self.balls.retain(|b| !b.gone);
+        self.gas.retain(|g| !g.gone);
         if self.bodies.iter().any(|b| b.gone) {
             let mut kept = 0;
             let moved: Vec<_> = self

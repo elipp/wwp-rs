@@ -7,6 +7,7 @@ use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use loader::archive::Archive;
 use loader::img::{self, Img};
 use physics::fixed::ONE;
+use physics::gas::COMMENTS;
 use physics::turn::Message;
 use physics::weapon::Weapon;
 
@@ -189,6 +190,27 @@ fn weapon(weapon: Weapon, left: i32, fuse: i32, bounce: i32) -> String {
     text
 }
 
+/// 0x927d70.
+const SICK: [&str; COMMENTS] = [
+    "{} is bug ridden.",
+    "{} feels under the weather.",
+    "{} has a fever.",
+    "{} is a bio-hazard.",
+    "{} is sick.",
+    "{} is stricken.",
+    "{} is poorly.",
+    "{} is ill.",
+    "{} needs medicine.",
+    "{} is feeling a bit dodgy.",
+    "{} has a virus.",
+    "{} needs to see a doctor.",
+    "{} is suffering.",
+    "{} needs medical attention",
+    "{} needs nursing.",
+    "{} has the dreaded lurgie.",
+    "{} is feeling ropey.",
+];
+
 /// 0x464320, 0x464330, 0x464340.
 fn shots(left: i32) -> String {
     match left {
@@ -211,6 +233,7 @@ pub fn line(time: Res<Time>, shown: Res<Shown>, line: Single<(&mut Line, &mut Te
             Message::Turn { team, worm } => (Some(team), format!("{}'s turn", shown.name(team, worm))),
             Message::Weapon { weapon: which, left, fuse, bounce } => (None, weapon(which, left, fuse, bounce)),
             Message::Shots { team, left } => (Some(team), shots(left)),
+            Message::Sick { team, worm, comment } => (None, SICK[comment].replace("{}", shown.name(team, worm))),
             Message::SuddenDeath => (None, "Sudden death!".into()),
             Message::Won(team) => (Some(team), format!("{} wins!", shown.teams[team].name)),
             Message::Draw => (None, "Draw".into()),

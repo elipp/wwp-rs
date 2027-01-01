@@ -9,6 +9,7 @@ mod hud;
 mod land_view;
 mod paths;
 mod play;
+mod poison;
 mod rope;
 mod setup;
 mod ui;

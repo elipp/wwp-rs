@@ -4,6 +4,7 @@
 #   ... oracle.py mines COUNT SEED > FILE    (for crates/physics/src/mine.rs)
 #   ... oracle.py flames COUNT SEED > FILE   (for crates/physics/src/flame.rs)
 #   ... oracle.py ropes COUNT SEED > FILE    (for crates/physics/src/rope.rs)
+#   ... oracle.py gas COUNT SEED > FILE      (for crates/physics/src/gas.rs)
 # Real: weapons' table 0x461410, aim 0x41e6b0, launch 0x421f20, constructor 0x4133f0, step 0x408750 with masks, the missiles' parent
 # (Task_Filter, 0x447ae0) with update 0x413d10, clusters 0x4139d0, destructor 0x414620, craters 0x492ff0.
 # Faked: malloc, messages (0x438150; explosions are noted and dig), effects, sounds of the worm, the fuse's label, the game's struct.
@@ -643,7 +644,73 @@ def flames(count, seed):
                     for v in get(b + 0x84, 2) + get(b + 0x90, 2) + ([get(b + 0x104)] if n < len(drums) else [0])))
     print(seen, hits, file=sys.stderr)
 
-if sys.argv[1] == 'flames': flames(int(sys.argv[2]), int(sys.argv[3]))
+# A bomber's end 0x41d2c0 with its gas 0x44c8b0, 0x44cc30, 0x44cb70, among bodies of the base class that don't move. All touches are noted:
+# that a worm takes only one a turn is its own doing.
+def gas(count, seed):
+    rng = random.Random(seed)
+    table()
+    landscape()
+    stub(0x414e40, 0xc, lambda *_: 0)             # its health
+    stub(0x414bc0, 4, lambda *_: 0)               # a comment
+    stub(0x417bd0, 4, lambda *_: 0)               # its state
+    stub(0x43fd30, 0x1c, lambda _, a: print('blast', a[3], a[4]))
+    nothing = alloc(16)
+    stub(nothing, 0, lambda *_: 0)
+    stub(nothing + 1, 4, lambda *_: 0)            # the worm's destructor
+    print('# By scripts/re/py/oracle.py gas', count, seed, 'from w2.exe\'s own code.')
+    now, touched = [0], []
+    global base
+    base = top
+    hooked = False
+    for _ in range(count):
+        start, wind = rng.getrandbits(32), rng.randint(-0x6000, 0x6000)
+        game = Game([(0, H - 1, W, H)], 10000, wind, start)
+        put(game.g + 0x5d8, rng.randint(0, 5000))
+        at = [rng.randint(100 << 16, 500 << 16) for _ in range(2)]
+        stub_this = lambda *_: game.parent
+        mu.mem_write(0x433820, b'\xa1' + struct.pack('<I', nothing + 8) + b'\xc2\x08\0')
+        put(nothing + 8, game.parent)
+        bodies = []
+        for _ in range(6):
+            body = alloc(0x400)
+            call(0x40b930, body, game.parent, rng.choice((2, 3, 4, 5, 8, 13)), 2)
+            put(body + 0x84, *(v + rng.randint(-40 << 16, 40 << 16) for v in at))
+            bodies.append(body)
+        if not hooked:
+            hooked = True
+            def touch(uc, *_):
+                back, _, what, _, data = get(uc.reg_read(UC_X86_REG_ESP), 5)
+                if what == 0x52: touched.append((uc.reg_read(UC_X86_REG_ECX), get(data)))
+            f = get(get(bodies[0]) + 8)
+            mu.hook_add(UC_HOOK_CODE, touch, begin=f, end=f)
+        worm, queue, vtable, strings = alloc(0x400), alloc(32), alloc(16), alloc(16)
+        put(vtable, nothing + 1)
+        put(worm, vtable)
+        put(worm + 0x30, game.g)
+        put(worm + 0x84, *at)
+        put(worm + 0xfc, 1, 1)
+        put(worm + 0x354, queue, 0xa1dd08 + 19 * 0x1d4)
+        put(queue + 0xc, 0x10000)
+        put(game.g + 0x18, strings)
+        put(strings, vtable + 4 - 0x28)
+        put(vtable + 4, nothing)
+        put(nothing + 12, 0)
+        tick = get(game.g + 0x5d8)
+        print('burst', tick, start, wind, *at, *(v for b in bodies for v in [get(b + 0x34)] + get(b + 0x84, 2)))
+        call(0x41d2c0, worm)
+        game.after()
+        for n in range(1, 90):
+            touched.clear()
+            call(0x447c50, game.parent, 0, 3, 0, 0)
+            game.after()
+            for body, poison in touched: print('touch', n, bodies.index(body), poison)
+            clouds = [m for m in game.missiles() if m not in bodies]
+            if n % 10 == 1 or not clouds:
+                print('at', n, game.seed(), *(v for c in clouds for v in get(c + 0x38, 2) + [get(c + 0x48)]))
+            if not clouds: break
+
+if sys.argv[1] == 'gas': gas(int(sys.argv[2]), int(sys.argv[3]))
+elif sys.argv[1] == 'flames': flames(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'mines': mines(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'ropes': ropes(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'bullets': bullets(int(sys.argv[2]), int(sys.argv[3]))

@@ -22,7 +22,7 @@ use crate::play::{self, Art, Play};
 use crate::setup::{Color, Setup, Team};
 use crate::view::{self, rgba};
 use crate::weapon_panel::Panel;
-use crate::{ball, drift, fire, hud, rope, ui, water, weapon_box, weapon_panel};
+use crate::{ball, drift, fire, hud, poison, rope, ui, water, weapon_box, weapon_panel};
 
 const TILE: i32 = 128;
 const MAX_ZOOM: f32 = 16.0;
@@ -142,7 +142,7 @@ pub fn plugin(maps: Maps) -> impl Fn(&mut App) + Send + Sync + 'static {
                     choose,
                     show.run_if(resource_changed::<Maps>),
                     look,
-                    (play::happen, upload, play::sync, drift::draw, fire::draw, ball::draw, rope::draw, weapon_box::draw, play::point, water::flow, hud::clocks, hud::teams, hud::gauge, hud::line, weapon_panel::draw, ui::text, ui::place).run_if(resource_exists::<Shown>).chain(),
+                    (play::happen, upload, play::sync, poison::tint, poison::draw, drift::draw, fire::draw, ball::draw, rope::draw, weapon_box::draw, play::point, water::flow, hud::clocks, hud::teams, hud::gauge, hud::line, weapon_panel::draw, ui::text, ui::place).run_if(resource_exists::<Shown>).chain(),
                     title,
                 )
                     .chain(),

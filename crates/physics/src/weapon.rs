@@ -205,8 +205,8 @@ pub enum Load {
     Torch(Torch),
     /// `drill`; `life`: ms, +0x40. +0x30 = 8.
     Drill { blow: Blow, life: i32 },
-    /// `State::Bursting`; size of its blast, +0x38. +0x30 = 5.
-    Bomber(i32),
+    /// `State::Bursting`; size of its blast, +0x38, its gas's poison, +0x34. +0x30 = 5.
+    Bomber { size: i32, poison: i32 },
 }
 
 #[derive(Debug)]
@@ -277,7 +277,7 @@ impl Row {
     /// Row +0x2c = 4 but the rope.
     pub(crate) fn melee(&self) -> bool {
         use Load::*;
-        matches!(self.load, Blow(_) | Uppercut { .. } | Ball(_) | Chop(_) | Torch(_) | Drill { .. } | Bomber(_))
+        matches!(self.load, Blow(_) | Uppercut { .. } | Ball(_) | Chop(_) | Torch(_) | Drill { .. } | Bomber { .. })
     }
 
     /// The player's fuse counts.
@@ -599,7 +599,7 @@ const DRAGON_BALL: Row = melee(
     Hand { swing: Some(0x186), after: Some(0x189), ends: &[(0x189, 0x5a5), (0x18d, 0x5a5)], ..tool(0x1a5) },
 );
 
-const SUICIDE_BOMBER: Row = melee(Load::Bomber(30), tool(0x154));
+const SUICIDE_BOMBER: Row = melee(Load::Bomber { size: 30, poison: 5 }, tool(0x154));
 
 /// Hurts by the fall only.
 const PROD: Row = melee(

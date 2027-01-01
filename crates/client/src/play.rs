@@ -19,6 +19,7 @@ use physics::body::{Body, Kind};
 use physics::drum::Drum;
 use physics::fixed::{ONE, cos, div, mul, sin};
 use physics::flame::Flame;
+use physics::gas::Gas;
 use physics::melee::Ball;
 use physics::shape::{self, Shape};
 use physics::torch::BURN;
@@ -32,7 +33,7 @@ use crate::setup::{Color, MAX_TEAMS};
 use crate::ui::{Face, Fonts, Labels, WHITE};
 use crate::weapon_box::{self, Grow, ease};
 use crate::weapon_panel::{self, Panel};
-use crate::{ball, drift, fire, hud, rope, ui, view, water};
+use crate::{ball, drift, fire, hud, poison, rope, ui, view, water};
 
 /// Indices in `mainspr.bnk`: the engine's ids less 2.
 const TRAIL: usize = 0x8c;
@@ -64,6 +65,7 @@ const CASINGS: [usize; 2] = [0x7e, 0x7c];
 const STRIKES: [usize; 2] = [0x5a, 0x5c];
 const RISING: usize = 0x59;
 const BALL: usize = 0x5c;
+const GAS: usize = 0x26a;
 /// First of the graves' looks.
 const GRAVE: usize = 0xc;
 /// First of the teams' colors.
@@ -127,8 +129,8 @@ const PUFF: i32 = 0x147a;
 /// Dots at full power.
 const DOTS: i32 = 16;
 /// Ids of three sprites: level, uphill, downhill. 0x416090.
-const LEANING: [u32; 61] = [
-    0x94, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x148, 0x14b, 0x1b7, 0x1c0, 0x1f4, 0x1f7, 0x200,
+const LEANING: [u32; 63] = [
+    0x94, 0xbe, 0x139, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x148, 0x14b, 0x1b7, 0x1c0, 0x1f4, 0x1f7, 0x200,
     0x203, 0x20d, 0x219, 0x22b, 0x22e, 0x231, 0x23a, 0x23d, 0x240, 0x243, 0x246, 0x249, 0x24c, 0x24f, 0x252, 0x25b,
     0x1ee, 0x1f1, 0x225, 0x228, 0x15a, 0x190, 0x123, 0x127, 0x154, 0x176, 0x179, 0x17c, 0x183, 0x186, 0x189, 0x18d, 0x199,
     0x19c, 0x19f, 0x1a2, 0x1a5, 0x1ba, 0x1bd, 0x213, 0x216, 0x9a, 0x13c, 0x172,
@@ -188,6 +190,7 @@ pub struct Frame {
     pub offset: Vec2,
     /// The same if mirrored.
     pub mirrored: Vec2,
+    pub size: Vec2,
 }
 
 impl Reel {
@@ -198,7 +201,8 @@ impl Reel {
             let image = images.add(view::image(&cel.pixels, palette)?);
             let offset = Vec2::new(cel.x as f32 - center.x, center.y - cel.y as f32);
             let mirrored = Vec2::new(-offset.x - cel.pixels.width as f32, offset.y);
-            Some(Frame { image, rect: None, offset, mirrored })
+            let size = Vec2::new(cel.pixels.width as f32, cel.pixels.height as f32);
+            Some(Frame { image, rect: None, offset, mirrored, size })
         };
         // (`load` parsed the bank, a bad frame shows as an empty one.)
         let frames = bank.cels(index).unwrap_or_default().iter().map(|cel| frame(cel, &bank.palette)).collect();
@@ -246,6 +250,7 @@ impl Reel {
                     rect: Some(Rect::from_corners(corner, corner + size)),
                     offset,
                     mirrored: Vec2::new(-offset.x - size.x, offset.y),
+                    size,
                 })
             };
             Self { anim, frames: cels.iter().zip(places).map(frame).collect() }
@@ -287,6 +292,7 @@ pub struct Art {
     strikes: [Reel; 2],
     rising: Reel,
     pub ball: Reel,
+    pub gas: Reel,
     /// By the engine's id.
     worm: HashMap<u32, Reel>,
     /// By color.
@@ -326,6 +332,8 @@ pub struct Play {
     /// Of the flames, ids ascend.
     flames: Vec<(u32, [i32; 2])>,
     balls: Vec<(u32, [i32; 2])>,
+    /// Ids ascend.
+    gas: Vec<(u32, [i32; 2])>,
     /// Left, right, up, down; also a press that is over before the next tick.
     held: [bool; 4],
     tapped: [bool; 4],
@@ -380,6 +388,11 @@ impl Play {
     pub fn place_ball(&self, ball: &Ball, part: f32) -> Vec2 {
         let from = self.balls.iter().find(|b| b.0 == ball.id).map_or(ball.at, |b| b.1);
         world_at(from).lerp(world_at(ball.at), part)
+    }
+
+    pub fn place_gas(&self, gas: &Gas, part: f32) -> Vec2 {
+        let from = self.gas.binary_search_by_key(&gas.id, |g| g.0).map_or(gas.at, |i| self.gas[i].1);
+        world_at(from).lerp(world_at(gas.at), part)
     }
 
     /// World, shaken if it lies.
@@ -583,9 +596,11 @@ fn ground(land: &Land, shape: &Shape, x: i32, water: i32) -> Option<i32> {
 
 #[derive(Component)]
 pub struct Looks {
-    body: u32,
+    pub body: u32,
     /// The sprite's from the body.
     offset: Vec2,
+    /// The sprite's; zero: none.
+    pub size: Vec2,
 }
 
 /// A child of `Looks`.
@@ -687,7 +702,7 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
         let files = files.lock().unwrap().take().expect("the plugin is built once");
         let Files { shapes, main, water, fonts, hud, waves, icons, panel } = files;
         let files = Banks { shapes, main, water };
-        app.add_plugins((ui::plugin(fonts), hud::plugin(hud), water::plugin(waves), drift::plugin, fire::plugin, ball::plugin, rope::plugin, weapon_box::plugin(icons), weapon_panel::plugin(panel)));
+        app.add_plugins((ui::plugin(fonts), hud::plugin(hud), water::plugin(waves), drift::plugin, fire::plugin, ball::plugin, poison::plugin, rope::plugin, weapon_box::plugin(icons), weapon_panel::plugin(panel)));
         app.insert_resource(Time::<Fixed>::from_hz(50.0))
             .insert_resource(Arm { weapon: Weapon::Bazooka, fuse: 3, bounce: 30 })
             .init_resource::<Dice>()
@@ -763,7 +778,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     let graves = [reels(&files.main, GRAVE, GRAVES), reels(&files.water, SUNK_GRAVE, GRAVES)];
     let power = Reel::new(&files.main, POWER, images);
     let clouds = Reel::sheet(&files.main, &CLOUDS, images);
-    let doom = Reel::sheet(&files.main, &[DOOM], images).remove(0);
+    let [doom, gas] = [DOOM, GAS].map(|i| Reel::sheet(&files.main, &[i], images).remove(0));
     let [hook, anchor] = HOOKS.map(|i| Reel::new(&files.main, i, images));
     Art {
         shapes: files.shapes.clone(),
@@ -786,6 +801,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         strikes,
         rising,
         ball,
+        gas,
         worm,
         sight,
         arrow,
@@ -942,6 +958,8 @@ fn tick(mut arm: ResMut<Arm>, mut shown: ResMut<Shown>, mut play: ResMut<Play>, 
     play.flames.extend(shown.game.world.flames().iter().map(|f| (f.id, f.at)));
     play.balls.clear();
     play.balls.extend(shown.game.world.balls().iter().map(|b| (b.id, b.at)));
+    play.gas.clear();
+    play.gas.extend(shown.game.world.gas().iter().map(|g| (g.id, g.at)));
     let events = shown.game.tick(&play.inputs);
     play.inputs.clear();
     play.fresh = play.events.len();
@@ -1147,7 +1165,7 @@ fn effects(
         }
         let frame = effect.reel.at(effect.phase);
         visibility.set_if_neq(if frame.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-        if let Some(Frame { image, rect, offset, mirrored }) = frame {
+        if let Some(Frame { image, rect, offset, mirrored, .. }) = frame {
             sprite.image = image.clone();
             sprite.rect = *rect;
             sprite.flip_x = effect.flip;
@@ -1267,13 +1285,13 @@ pub fn sync(
             }
             Kind::Plain => (None, false, None),
         };
-        let (image, offset) =
-            frame.map(|f| (f.image.clone(), if flip { f.mirrored } else { f.offset })).unwrap_or_default();
+        let (image, offset, size) =
+            frame.map(|f| (f.image.clone(), if flip { f.mirrored } else { f.offset }, f.size)).unwrap_or_default();
         // (Not between two ticks: its way is in the frames.)
         let drawn = drawn.map_or(at, |[x, y]| round(Vec2::new(x as f32, -y as f32) / 65536.0));
         // Drums are behind the others. Order 0x120001.
         let z = if matches!(body.kind, Kind::Drum(_)) { 0.85 } else { 1.0 };
-        (image, flip, Transform::from_translation((drawn + offset).extend(z)), drawn + offset - at)
+        (image, flip, Transform::from_translation((drawn + offset).extend(z)), drawn + offset - at, size)
     };
 
     let mut seen = Vec::new();
@@ -1284,12 +1302,12 @@ pub fn sync(
             continue;
         };
         seen.push(old.body);
-        (sprite.image, sprite.flip_x, *transform, old.offset) = look(body);
+        (sprite.image, sprite.flip_x, *transform, old.offset, old.size) = look(body);
     }
     for body in bodies.iter().filter(|b| !seen.contains(&b.id)) {
-        let (image, flip_x, transform, offset) = look(body);
+        let (image, flip_x, transform, offset, size) = look(body);
         commands
-            .spawn((Looks { body: body.id, offset }, Sprite { image, flip_x, ..default() }, Anchor::TOP_LEFT, transform))
+            .spawn((Looks { body: body.id, offset, size }, Sprite { image, flip_x, ..default() }, Anchor::TOP_LEFT, transform))
             .with_children(|looks| {
                 for label in [Label::Value, Label::Name, Label::Team, Label::Number] {
                     looks.spawn((label, Sprite::default(), Visibility::Hidden, Anchor::TOP_LEFT, Transform::default()));
@@ -1300,9 +1318,12 @@ pub fn sync(
         let Ok((_, looks, ..)) = looks.get(parent.parent()) else { continue };
         let body = bodies.iter().find(|b| b.id == looks.body);
         let mut at = LABEL;
+        // A sick worm's blink green, but the number. 0x415460.
+        let ill = !matches!(label, Label::Number) && body.and_then(Body::worm).is_some_and(|w| w.sick != 0);
+        let border = if ill && ui::blink(ticks) != 0 { Color::Green.bar() } else { WHITE };
         // Its left end, for the middle over the body.
         let mut text = |team: usize, text: &str| {
-            let (image, size) = texts.get(Face::Std(Some(shown.color(team))), text, WHITE);
+            let (image, size) = texts.get(Face::Std(Some(shown.color(team))), text, border);
             (image, -(size.x / 2.0).floor())
         };
         let image = match body {
@@ -1903,6 +1924,49 @@ mod tests {
     }
 
     /// F8: shot up in a cave, held, reeled, let go; the line and hook are there just then.
+    /// Over each sick worm a green one; the gas itself.
+    #[test]
+    fn needs_game_poison_is_shown() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        let mut setup = app.world_mut().resource_mut::<Setup>();
+        (setup.scheme.round, setup.scheme.sudden) = (0, physics::turn::Sudden::Nuclear);
+        key(app, window, KeyCode::KeyR);
+        let tints = |app: &mut App| {
+            let mut tints = app.world_mut().query_filtered::<(&Transform, &Visibility), With<poison::Tint>>();
+            tints.iter(app.world()).filter(|t| *t.1 != Visibility::Hidden).map(|t| t.0.scale).collect::<Vec<_>>()
+        };
+        assert!(tints(app).is_empty());
+        for _ in 0..4000 {
+            if game(app).active().is_some() {
+                break;
+            }
+            app.update();
+        }
+        let worms: Vec<_> = physics(app).bodies().iter().filter_map(Body::worm).cloned().collect();
+        assert!(worms.iter().all(|w| w.sick == 5));
+        let shown = tints(app);
+        assert!(shown.len() == worms.len() && shown.iter().all(|s| s.x > 1.0 && s.y > 1.0), "{shown:?}");
+        let id = selected(app).id;
+        for act in [Act::Choose(Weapon::SuicideBomber), Act::Fire] {
+            app.world_mut().resource_mut::<Play>().inputs.push(Input::Worm { id, act });
+            app.update();
+        }
+        for _ in 0..200 {
+            if !physics(app).gas().is_empty() {
+                break;
+            }
+            app.update();
+        }
+        updates(app, 5);
+        let mut clouds = app.world_mut().query_filtered::<&Visibility, With<poison::Cloud>>();
+        let clouds = clouds.iter(app.world()).filter(|&&v| v != Visibility::Hidden).count();
+        assert_eq!((clouds, physics(app).gas().len()), (20, 20));
+        assert_eq!(tints(app).len(), worms.len() - 1);
+        updates(app, 100);
+        assert!(physics(app).gas().is_empty());
+    }
+
     #[test]
     fn needs_game_the_rope_is_shown() {
         let Some((mut app, window)) = app() else { return };

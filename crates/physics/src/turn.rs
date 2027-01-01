@@ -1,5 +1,5 @@
 //! `Task_TurnGame` (0x454160, update 0x455610): whose turn it is, the clocks, and what is settled between turns.
-//! Left out: comments (0x454b50), crates, poison, the nuclear strike's looks, cheering.
+//! Left out: comments (0x454b50), crates, the nuclear strike's looks, cheering.
 
 use std::collections::VecDeque;
 
@@ -18,6 +18,8 @@ const SLIDE: i32 = 0xccc;
 const BARS: i32 = 50;
 /// Of a bar's length, a tick: 1 px.
 const BAR_STEP: i32 = 0x28f;
+/// Of a nuclear strike. Scheme +0x5466.
+const FALLOUT: i32 = 5;
 
 /// Scheme byte 0x0f.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +132,8 @@ pub enum Message {
     Weapon { weapon: Weapon, left: i32, fuse: i32, bounce: i32 },
     /// The ninja rope's shots left, at each hold. 0x41dcd0.
     Shots { team: usize, left: i32 },
+    /// By gas; `comment`: index below `gas::COMMENTS`. 0x41b310, case 0x52.
+    Sick { team: usize, worm: u32, comment: usize },
     SuddenDeath,
     Won(usize),
     Draw,
@@ -236,6 +240,8 @@ pub struct Game {
     sudden: bool,
     /// +0x154.
     water_due: bool,
+    /// +0x158.
+    poison_due: bool,
     /// +0x134.
     /// The largest team's health at the start. Game +0x608.
     most: i32,
@@ -298,6 +304,7 @@ impl Game {
             sudden_in: (scheme.round == 0 && scheme.sudden != Sudden::End) as i32,
             sudden: false,
             water_due: false,
+            poison_due: false,
             most,
             begun: false,
             ally: 0,
@@ -458,6 +465,11 @@ impl Game {
         }
         if self.world.shot {
             self.spend();
+        }
+        for (worm, comment) in std::mem::take(&mut self.world.sickened) {
+            if let Some(team) = self.body(worm).map(|(_, w)| w.team) {
+                self.texts.push(Message::Sick { team, worm, comment });
+            }
         }
         self.record();
         self.slide_bars();
@@ -729,6 +741,10 @@ impl Game {
     }
 
     fn between_turns(&mut self) {
+        if std::mem::take(&mut self.poison_due) {
+            self.world.worms_mut().for_each(|(_, w)| w.suffer());
+            return;
+        }
         let by = self.scheme.water.pow(2) * 5;
         if std::mem::take(&mut self.water_due) {
             self.world.raise_water(by, 1);
@@ -741,11 +757,18 @@ impl Game {
                 self.sudden = true;
                 self.round = 0;
                 match self.scheme.sudden {
-                    Sudden::Nuclear => self.world.raise_water(by, 8),
+                    // 0x453560.
+                    Sudden::Nuclear => {
+                        self.world.raise_water(by, 8);
+                        self.world.worms_mut().for_each(|(_, w)| {
+                            w.poison(FALLOUT);
+                        });
+                    }
                     Sudden::Weak => self.world.worms_mut().for_each(|(_, w)| w.weaken()),
                     Sudden::End | Sudden::Water => {}
                 }
                 self.water_due = self.scheme.sudden != Sudden::Nuclear;
+                self.poison_due = true;
                 self.wait(1);
                 return;
             }
@@ -792,12 +815,15 @@ impl Game {
         self.world.shot = false;
         self.world.select(worm);
         self.world.fired = None;
+        // Message 0x39.
+        self.world.worms_mut().for_each(|(_, w)| w.sickened = false);
         self.rearm();
         self.raise_bars();
         if let Some((body, _)) = self.body(worm) {
             self.roll_wind(body.at[0]);
         }
         self.water_due = self.sudden;
+        self.poison_due = true;
         self.say(Message::Turn { team, worm });
     }
 

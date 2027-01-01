@@ -1280,3 +1280,44 @@ fn unused_tools_are_put_away() {
         until(&mut game, 90, |g| worm(g, id).anim.id == 0xc4);
     }
 }
+
+/// Once a turn however much gas there is, then 5 a turn, never to death.
+#[test]
+fn gas_poisons() {
+    let mut game = game_at(Scheme { turn: 1, ..quick() }, 0, &[&[600, 200], &[1500, 1000]]);
+    let id = begin(&mut game);
+    assert_eq!(id, 1);
+    act(&mut game, Act::Choose(Weapon::SuicideBomber));
+    act(&mut game, Act::Fire);
+    until(&mut game, 120, |g| body(g, id).is_none());
+    assert_eq!(game.world.gas().len(), 20);
+    // Into it, after the blast.
+    let at = game.world.gas()[0].at;
+    game.tick(&[Input::Worm { id: 3, act: Act::Place([at[0], at[1] - 30 * ONE]) }]);
+    until(&mut game, 100, |g| g.world.gas().is_empty());
+    assert_eq!([2, 3, 4].map(|id| worm(&game, id).sick), [0, 5, 0]);
+    assert!(matches!(game.text(), Some((Message::Sick { team: 1, worm: 3, .. }, _))));
+    let before = worm(&game, 3).health;
+    begin(&mut game);
+    assert_eq!([worm(&game, 3).health, worm(&game, 3).shown], [before - 5; 2]);
+    assert_eq!(worm(&game, 2).health, HEALTH);
+    for n in 2..30 {
+        until(&mut game, 200, |g| g.active().is_none());
+        begin(&mut game);
+        assert_eq!(worm(&game, 3).health, (before - 5 * n).max(1));
+    }
+    assert!([0x139, 0xbe].contains(&worm(&game, 3).anim.id) || active(&game) == 3);
+}
+
+#[test]
+fn a_nuclear_strike_poisons_all() {
+    let scheme = Scheme { round: 0, turn: 1, water: 1, sudden: Sudden::Nuclear, ..quick() };
+    let mut game = game_at(scheme, 0, &[&[200], &[1700]]);
+    until(&mut game, 10, |g| g.sudden());
+    assert_eq!([1, 2].map(|id| (worm(&game, id).sick, worm(&game, id).health)), [(5, HEALTH); 2]);
+    for n in 1..4 {
+        begin(&mut game);
+        assert_eq!([1, 2].map(|id| worm(&game, id).health), [HEALTH - 5 * n; 2]);
+        until(&mut game, 200, |g| g.active().is_none());
+    }
+}
