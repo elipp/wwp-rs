@@ -3,6 +3,7 @@
 
 use crate::anim::Queue;
 use crate::body::{Body, Kind, Side, WATER, layer};
+use crate::drill::DRILL;
 use crate::fixed::{ONE, cos, div, mul, sin};
 use crate::missile::{SPEED, TICK_MS, thrown};
 use crate::rope::Hook;
@@ -86,6 +87,8 @@ pub enum State {
     Thrown = 7,
     Done = 8,
     Uppercut = 9,
+    /// The pneumatic drill.
+    Drilling = 0xb,
     /// The first shot of the rope is out.
     Roping = 0xd,
     /// The blowtorch.
@@ -130,7 +133,7 @@ impl State {
     /// Using the weapon. 0x414df0.
     pub(crate) fn acting(self) -> bool {
         use State::*;
-        matches!(self, Charging | Firing | Thrown | Done | Uppercut | Roping | Torching | Chopping | Bursting)
+        matches!(self, Charging | Firing | Thrown | Done | Uppercut | Drilling | Roping | Torching | Chopping | Bursting)
     }
 
     /// Ends its turn. 0x458960.
@@ -211,7 +214,7 @@ pub struct Worm {
     /// +0x1fc, +0x200.
     pub(crate) cycle: i32,
     pub(crate) phase: i32,
-    /// ms the blowtorch has left. +0x290.
+    /// ms the blowtorch or the drill has left. +0x290.
     pub(crate) gas: i32,
     /// Ticks until it aims up, down by another step: the blowtorch's. +0x1c4, +0x1c8.
     notched: [i32; 2],
@@ -615,6 +618,13 @@ impl World {
                 worm.anim.push(torch::BURN);
                 self.enter_torch(i);
             }
+            // 0x41d240.
+            State::Drilling => {
+                worm.anim.push(DRILL);
+                if let Load::Drill { life, .. } = worm.weapon.row().load {
+                    worm.gas = life;
+                }
+            }
             State::Chopping => worm.anim.push(anim::CHOP[0]),
             State::Bursting => worm.anim.push(anim::BURST),
             State::GettingUp => {
@@ -767,9 +777,16 @@ impl World {
                 let rope = worm.weapon == Weapon::NinjaRope && worm.armed;
                 let laid = worm.weapon.row().laid() && worm.armed;
                 let melee = worm.weapon.row().melee();
+                let drill = matches!(worm.weapon.row().load, Load::Drill { .. }) && worm.armed;
                 match state {
-                    State::Torching => {
+                    State::Torching | State::Drilling => {
                         self.set_state(i, State::Standing);
+                        return;
+                    }
+                    // 0x422e00. On the rope, too: 0x423260.
+                    State::Hanging | State::Crouching | State::Jumping | State::Landing | State::Falling if drill => {
+                        worm.used += 1;
+                        self.fire(i);
                         return;
                     }
                     State::Hanging | State::Crouching | State::Jumping | State::Landing | State::Falling if laid => {
@@ -947,7 +964,7 @@ impl World {
 
         let moving = self.bodies[i].moving();
         match self.worm(i).state {
-            State::Hanging | State::Uppercut | State::Bursting => {}
+            State::Hanging | State::Uppercut | State::Drilling | State::Bursting => {}
             State::LetGo
             | State::Jumping
             | State::Falling
@@ -1130,6 +1147,7 @@ impl World {
             }
             State::Uppercut => self.uppercut(i),
             State::Torching => self.torch(i),
+            State::Drilling => self.drill(i),
             // 0x41e000.
             State::Chopping => match anim::CHOP.iter().position(|&id| id == anim) {
                 Some(n @ 0..2) if phase >= ONE => {
@@ -1225,6 +1243,7 @@ impl World {
             Load::Blow(blow) => return self.blow(i, self.bodies[i].at, blow),
             Load::Uppercut { .. } => return self.set_state(i, State::Uppercut),
             Load::Torch(_) => return self.set_state(i, State::Torching),
+            Load::Drill { .. } => return self.set_state(i, State::Drilling),
             Load::Chop(_) => return self.set_state(i, State::Chopping),
             Load::Bomber(_) => return self.set_state(i, State::Bursting),
             Load::Ball(ball) => return self.throw_ball(i, ball),

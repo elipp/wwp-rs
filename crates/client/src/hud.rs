@@ -168,6 +168,7 @@ pub fn name(weapon: Weapon) -> &'static str {
         Weapon::Dynamite => "Dynamite",
         Weapon::Mine => "Mine",
         Weapon::BlowTorch => "Blow Torch",
+        Weapon::PneumaticDrill => "Pneumatic Drill",
         Weapon::BaseballBat => "Baseball Bat",
         Weapon::NinjaRope => "Ninja Rope",
     }

@@ -3,6 +3,7 @@
 
 pub mod anim;
 pub mod body;
+mod drill;
 pub mod drum;
 pub mod fixed;
 pub mod flame;

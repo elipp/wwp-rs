@@ -30,9 +30,10 @@ fn game_under(roof: usize, scheme: Scheme, seed: u32, teams: &[&[i32]]) -> Game 
     let grenade = Shape::full(7, 5, [3, 2]);
     let mut worm = Mask::new(9, 16);
     (0..16 * 9).for_each(|i| worm.set(i % 9, i / 9, true));
-    let mut shapes = vec![grenade; 17];
+    let mut shapes = vec![grenade; 18];
     shapes[shape::WORM] = Shape { mask: worm, origin: [4, 9] };
     shapes[shape::PUNCHED] = Shape::full(19, 23, [9, 14]);
+    shapes[shape::DRILLED] = Shape::full(19, 26, [9, 11]);
     shapes[shape::TORCHED..].fill(Shape::full(18, 19, [13, 12]));
     shapes[shape::TORCHED + 3..].fill(Shape::full(18, 19, [4, 12]));
     let mut world = World::new(Land::new(&image, &soil, [0; 4]), shapes, HEIGHT as i32, seed);
@@ -1158,6 +1159,69 @@ fn a_blowtorch_hurts() {
     until(&mut game, 3000, |g| g.active().is_some_and(|a| a.worm == other));
 }
 
+/// For 5 s, or until fire is pressed again.
+#[test]
+fn a_drill_sinks() {
+    for (hard, stop, ticks) in [(true, None, 250), (false, Some(40), 41)] {
+        let mut game = game(&[&[600], &[1500]]);
+        game.world.land.indestructible = hard;
+        let id = begin(&mut game);
+        act(&mut game, Act::Choose(Weapon::PneumaticDrill));
+        for _ in 0..60 {
+            game.tick(&[]);
+        }
+        let from = body(&game, id).unwrap().at;
+        act(&mut game, Act::Fire);
+        until(&mut game, 5, |g| worm(g, id).state == State::Drilling);
+        let mut n = 0;
+        while worm(&game, id).state == State::Drilling {
+            act(&mut game, if stop == Some(n) { Act::Fire } else { Act::Left });
+            n += 1;
+        }
+        assert_eq!(n, ticks);
+        let to = body(&game, id).unwrap().at;
+        let [dx, dy] = [0, 1].map(|k| (to[k] - from[k]) >> 16);
+        assert!(dx.abs() < 15 && if hard { dy == 0 } else { dy > 15 }, "{dx} {dy}");
+        // A shaft above it, land beside that.
+        let [x, y] = to.map(|a| a >> 16);
+        assert!(hard || !game.world.land.solid(x, y - 15) && game.world.land.solid(x - 40, y) && game.world.land.solid(x + 40, y));
+        until(&mut game, 60, |g| g.retreat() > 0);
+        until(&mut game, 100, |g| worm(g, id).anim.id == 0xc4);
+    }
+}
+
+/// Either way, and up.
+#[test]
+fn a_drill_hurts() {
+    let (mut game, other) = strike(Weapon::PneumaticDrill, 12);
+    until(&mut game, 120, |g| worm(g, other).state == State::Tumbling);
+    assert_eq!(worm(&game, other).health, HEALTH - 15);
+    let [vx, vy] = body(&game, other).unwrap().speed;
+    assert!(vx.abs() > 2 * ONE && vy < -ONE, "{vx} {vy}");
+}
+
+/// At once: from a jump and off the rope. It falls on.
+#[test]
+fn a_drill_in_the_air() {
+    for hangs in [false, true] {
+        let mut game = game_under(20, quick(), 0, &[&[300], &[1700]]);
+        let id = if hangs { rope(&mut game) } else { begin(&mut game) };
+        act(&mut game, Act::Choose(Weapon::PneumaticDrill));
+        if !hangs {
+            act(&mut game, Act::JumpUp);
+            until(&mut game, 40, |g| worm(g, id).state == State::Jumping);
+        }
+        act(&mut game, Act::Fire);
+        let falls = body(&game, id).unwrap();
+        assert_eq!((worm(&game, id).state, falls.rope.is_some(), falls.moving()), (State::Drilling, false, true), "{hangs}");
+        // Into the land.
+        until(&mut game, 250, |g| body(g, id).unwrap().at[1] >> 16 > 610);
+        act(&mut game, Act::Fire);
+        assert_ne!(worm(&game, id).state, State::Drilling);
+        until(&mut game, 100, |g| g.retreat() > 0);
+    }
+}
+
 /// From a jump, too: both take the turn's shot.
 #[test]
 fn punch_and_ball_in_a_jump() {
@@ -1207,7 +1271,7 @@ fn a_suicide_bomber_is_gone() {
 #[test]
 fn unused_tools_are_put_away() {
     use Weapon::*;
-    for (weapon, hold) in [(BattleAxe, 0x199), (FirePunch, 0x1a5), (SuicideBomber, 0x154), (Prod, 0x176), (BaseballBat, 0x213), (BlowTorch, 0x9a)] {
+    for (weapon, hold) in [(BattleAxe, 0x199), (FirePunch, 0x1a5), (SuicideBomber, 0x154), (Prod, 0x176), (BaseballBat, 0x213), (BlowTorch, 0x9a), (PneumaticDrill, 0x172)] {
         let mut game = game_at(Scheme { turn: 3, ..quick() }, 0, &[&[200], &[1700]]);
         let id = begin(&mut game);
         act(&mut game, Act::Choose(weapon));

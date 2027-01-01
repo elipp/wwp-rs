@@ -49,8 +49,14 @@ impl Push {
 impl World {
     /// 0x41d470 with its last argument 1: only what rests, and not worm `i`, which is at `at`.
     pub(crate) fn blow(&mut self, i: usize, at: [i32; 2], blow: &Blow) {
+        let facing = self.worm(i).facing;
+        self.blow_to(i, at, facing, blow);
+    }
+
+    /// `facing`: where to, instead of the worm's.
+    pub(crate) fn blow_to(&mut self, i: usize, at: [i32; 2], facing: i32, blow: &Blow) {
         let worm = self.worm(i);
-        let (facing, aim) = (worm.facing, worm.direction(worm.aim));
+        let aim = worm.direction(worm.aim);
         let push = blow.push.speed(facing, aim);
         let at = [at[0] + blow.ahead * facing * ONE, at[1]];
         for j in self.in_order() {

@@ -31,7 +31,7 @@ fn needs_game_shapes_are_cut() {
     let Some(game) = game() else { return };
     let gfx = Archive::open(&game.join("data/Gfx/Gfx.dir")).unwrap();
     let shapes = Shape::cut(&img::parse(gfx.get("masks.img").unwrap()).unwrap());
-    assert_eq!(shapes.len(), 17);
+    assert_eq!(shapes.len(), 18);
     assert_eq!(shapes[MISSILE], Shape::full(7, 5, [3, 2]));
     let worm = &shapes[WORM];
     assert_eq!((worm.mask.width(), worm.mask.height(), worm.origin), (9, 16, [4, 9]));
@@ -109,7 +109,7 @@ fn needs_game_rounds_end() {
                     4 => acts.push(Act::JumpUp),
                     5 => acts.push(Act::Fire),
                     6..9 => acts.push(Act::Release),
-                    n @ 9..28 => acts.push(Act::Choose(Weapon::ALL[n as usize - 9])),
+                    n @ 9..29 => acts.push(Act::Choose(Weapon::ALL[n as usize - 9])),
                     _ => {}
                 }
                 acts.push(held);

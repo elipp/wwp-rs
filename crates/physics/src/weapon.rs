@@ -29,6 +29,7 @@ pub enum Weapon {
     Dynamite = 21,
     Mine = 22,
     BlowTorch = 32,
+    PneumaticDrill = 33,
     BaseballBat = 35,
     NinjaRope = 37,
 }
@@ -115,7 +116,7 @@ pub enum Hit {
     Prod = 1,
     /// Slides, does not tumble.
     Shotgun = 2,
-    /// Each in a turn does less than the one before.
+    /// Each in a turn does less than the one before. The drill's, too.
     Minigun = 3,
     Handgun = 4,
     /// Its first landing hurts; so do `Prod`'s, `Ball`'s, `Bat`'s, `Uppercut`'s.
@@ -202,6 +203,8 @@ pub enum Load {
     Chop(Blow),
     /// `torch`. +0x30 = 0xb.
     Torch(Torch),
+    /// `drill`; `life`: ms, +0x40. +0x30 = 8.
+    Drill { blow: Blow, life: i32 },
     /// `State::Bursting`; size of its blast, +0x38. +0x30 = 5.
     Bomber(i32),
 }
@@ -273,7 +276,8 @@ impl Row {
 
     /// Row +0x2c = 4 but the rope.
     pub(crate) fn melee(&self) -> bool {
-        matches!(self.load, Load::Blow(_) | Load::Uppercut { .. } | Load::Ball(_) | Load::Chop(_) | Load::Torch(_) | Load::Bomber(_))
+        use Load::*;
+        matches!(self.load, Blow(_) | Uppercut { .. } | Ball(_) | Chop(_) | Torch(_) | Drill { .. } | Bomber(_))
     }
 
     /// The player's fuse counts.
@@ -631,6 +635,22 @@ const BLOW_TORCH: Row = Row {
     )
 };
 
+const PNEUMATIC_DRILL: Row = melee(
+    Load::Drill {
+        blow: Blow {
+            hit: Hit::Minigun,
+            ahead: 0,
+            reach: [20, 20],
+            damage: 15,
+            push: Push::Up { angle: 60, power: 30 },
+            layers: 0x874c,
+            sprite: None,
+        },
+        life: 5000,
+    },
+    Hand { ends: &[(0x175, 0x572)], ..tool(0x172) },
+);
+
 const BASEBALL_BAT: Row = Row {
     lowest: 0x8000,
     highest: 0xd800,
@@ -649,7 +669,7 @@ const BASEBALL_BAT: Row = Row {
 };
 
 impl Weapon {
-    pub const ALL: [Weapon; 19] = [
+    pub const ALL: [Weapon; 20] = [
         Weapon::Bazooka,
         Weapon::Mortar,
         Weapon::Grenade,
@@ -667,6 +687,7 @@ impl Weapon {
         Weapon::Dynamite,
         Weapon::Mine,
         Weapon::BlowTorch,
+        Weapon::PneumaticDrill,
         Weapon::BaseballBat,
         Weapon::NinjaRope,
     ];
@@ -710,6 +731,7 @@ impl Weapon {
             Weapon::Dynamite => &DYNAMITE,
             Weapon::Mine => &MINE,
             Weapon::BlowTorch => &BLOW_TORCH,
+            Weapon::PneumaticDrill => &PNEUMATIC_DRILL,
             Weapon::BaseballBat => &BASEBALL_BAT,
             Weapon::NinjaRope => &NINJA_ROPE,
         }
@@ -790,6 +812,7 @@ impl Default for Stock {
             .with(Weapon::Dynamite, 1)
             .with(Weapon::Mine, 2)
             .with(Weapon::BlowTorch, 3)
+            .with(Weapon::PneumaticDrill, 3)
             .with(Weapon::BaseballBat, 1)
             .with(Weapon::NinjaRope, 5)
     }
