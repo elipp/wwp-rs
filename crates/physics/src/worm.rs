@@ -8,7 +8,7 @@ use crate::missile::{SPEED, TICK_MS, thrown};
 use crate::rope::Hook;
 use crate::shape;
 use crate::weapon::{Load, Weapon};
-use crate::world::{Climb, Other, World};
+use crate::world::{Climb, Event, Other, Puff, World};
 
 /// Layers 1, 2, 6, 7, 8, 9, 15 and water.
 const COLLIDES: u32 = 0x1083c6;
@@ -230,6 +230,9 @@ pub struct Worm {
     pub(crate) cried: i32,
     /// Ticks until its next cry. +0x1ac.
     quiet: i32,
+    /// How much it smokes, from 1.0, and since the last puff. Looks only. +0x22c, +0x228.
+    pub(crate) scorch: i32,
+    smoke: i32,
     pub hook: Hook,
     /// +0x1a4, and whether it is to be measured: +0x1a8.
     slope: i32,
@@ -413,6 +416,8 @@ impl World {
             hits: 0,
             cried: 0,
             quiet: 0,
+            scorch: 0,
+            smoke: 0,
             hook: Hook::default(),
             slope: 0,
             measure: true,
@@ -764,12 +769,29 @@ impl World {
         }
     }
 
+    /// 0x416f30.
+    fn smolder(&mut self, i: usize) {
+        let Body { at: [x, y], in_water, .. } = self.bodies[i];
+        let worm = self.worm(i);
+        if in_water {
+            (worm.scorch, worm.smoke) = (0, 0);
+        }
+        worm.smoke += worm.scorch / 2;
+        let count = worm.smoke >> 16;
+        worm.smoke &= 0xffff;
+        worm.scorch = (worm.scorch - 0xccc).max(0);
+        if count > 0 {
+            self.events.push(Event::Smoke { at: [x, y + 8 * ONE], puff: Puff::Scorched, count });
+        }
+    }
+
     /// Message 3. 0x41a3f0.
     pub(crate) fn update_worm(&mut self, i: usize) {
         let (depth, fall_damage) = (self.depth(), self.fall_damage);
         let body = &self.bodies[i];
         let (y, vy, in_water, moving) = (body.at[1], body.speed[1], body.in_water, body.moving());
         self.worm(i).struck = false;
+        self.smolder(i);
         if self.worm(i).float() {
             self.stir();
         }

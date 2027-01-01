@@ -16,11 +16,13 @@ use loader::pixels::Palette;
 use land::Land;
 use physics::anim::{INFOS, REVERSED};
 use physics::body::{Body, Kind};
+use physics::drum::Drum;
 use physics::fixed::{ONE, cos, div, mul, sin};
+use physics::flame::Flame;
 use physics::shape::{self, Shape};
 use physics::turn::{Game, Scheme};
 use physics::weapon::{Faces, Stock, Weapon};
-use physics::world::{Event, GRAVITY, Impact, Input, World as Physics};
+use physics::world::{Event, GRAVITY, Impact, Input, Puff, World as Physics};
 use physics::worm::{Act, State, Worm};
 
 use crate::land_view::{Controls, Shown};
@@ -28,7 +30,7 @@ use crate::setup::{Color, MAX_TEAMS};
 use crate::ui::{Face, Fonts, Labels, WHITE};
 use crate::weapon_box::{self, Grow, ease};
 use crate::weapon_panel::{self, Panel};
-use crate::{hud, rope, ui, view, water};
+use crate::{fire, hud, rope, ui, view, water};
 
 /// Indices in `mainspr.bnk`: the engine's ids less 2.
 const TRAIL: usize = 0x8c;
@@ -36,8 +38,17 @@ const POW: usize = 0x25e;
 const BLAST: usize = 0x262;
 const FLASH: usize = 0x266;
 const SMOKE: usize = 0x26b;
-/// Of a dud.
+/// Of a dud, of flames.
 const FIZZLE: usize = 0x271;
+/// Of a burnt worm.
+const SCORCHED: usize = 0x8d;
+/// Of flames that lie, by size; that fly, by speed.
+const FIRES: [usize; 4] = [0x8a, 0x89, 0x88, 0x87];
+const SPARKS: [usize; 4] = [0x84, 0x83, 0x82, 0x81];
+/// Of `Kinds::Smoke` and `Haze`; explosions' count, too, but always come. 0x43f750.
+const MOST_SMOKE: usize = 48;
+/// By heat.
+const DRUMS: usize = 0x77;
 /// Dark, and blinking.
 const MINES: [usize; 2] = [0x32, 0x2b];
 /// Where bullets hit: the shotgun's, the others'.
@@ -67,6 +78,7 @@ const SUNK_CLUSTER_BOMB: usize = 32;
 const SUNK_CLUSTER: usize = 33;
 const SUNK_BANANA: usize = 50;
 const SUNK_DYNAMITE: usize = 62;
+const SUNK_DRUM: usize = 19;
 const SUNK_GRAVE: usize = 5;
 const GRAVES: usize = 6;
 /// Top left of the fuse's, from the body: the center is at (-18, 18).
@@ -99,7 +111,7 @@ const WEAPONS: [KeyCode; 8] = [
     KeyCode::F8,
 ];
 const FUSES: [KeyCode; 5] = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5];
-/// px between a mine and a worm at the start; a mine's range is 48.
+/// px between a mine or drum and a worm at the start; a mine's range is 48.
 const MINE_CLEAR: i32 = 80;
 /// Of a puff's animation, a tick.
 const PUFF: i32 = 0x147a;
@@ -160,6 +172,8 @@ pub struct Reel {
 #[derive(Clone)]
 pub struct Frame {
     pub image: Handle<Image>,
+    /// Its part of the image, if that is a sheet.
+    pub rect: Option<Rect>,
     /// Its top left from the sprite's center, y up.
     pub offset: Vec2,
     /// The same if mirrored.
@@ -174,11 +188,55 @@ impl Reel {
             let image = images.add(view::image(&cel.pixels, palette)?);
             let offset = Vec2::new(cel.x as f32 - center.x, center.y - cel.y as f32);
             let mirrored = Vec2::new(-offset.x - cel.pixels.width as f32, offset.y);
-            Some(Frame { image, offset, mirrored })
+            Some(Frame { image, rect: None, offset, mirrored })
         };
         // (`load` parsed the bank, a bad frame shows as an empty one.)
         let frames = bank.cels(index).unwrap_or_default().iter().map(|cel| frame(cel, &bank.palette)).collect();
         Self { anim, frames }
+    }
+
+    /// Of one image for all: what is drawn in numbers. Who shows these sets the sprite's `rect`, too.
+    fn sheet(bank: &Bank, indices: &[usize], images: &mut Assets<Image>) -> Vec<Self> {
+        const WIDTH: usize = 512;
+        let reels: Vec<Vec<Cel>> = indices.iter().map(|&i| bank.cels(i).unwrap_or_default()).collect();
+        // Rows, 1 px apart.
+        let (mut x, mut y, mut row) = (0, 0, 0);
+        let mut place = |cel: &Cel| {
+            let (width, height) = (cel.pixels.width, cel.pixels.height);
+            if x + width > WIDTH {
+                (x, y, row) = (0, y + row + 1, 0);
+            }
+            let at = (x, y);
+            (x, row) = (x + width + 1, row.max(height));
+            at
+        };
+        let places: Vec<Vec<_>> = reels.iter().map(|cels| cels.iter().map(&mut place).collect()).collect();
+        let height = (y + row).max(1);
+        let mut data = vec![0; WIDTH * height * 4];
+        for (cel, &(x, y)) in reels.iter().flatten().zip(places.iter().flatten()) {
+            let bytes = cel.pixels.width.max(1) * 4;
+            for (n, line) in cel.pixels.rgba(&bank.palette).chunks_exact(bytes).enumerate() {
+                data[((y + n) * WIDTH + x) * 4..][..bytes].copy_from_slice(line);
+            }
+        }
+        let image = images.add(view::rgba(WIDTH, height, data));
+        let reel = |((&index, cels), places): ((&usize, &Vec<Cel>), &Vec<(usize, usize)>)| {
+            let anim = bank.anims[index];
+            let center = Vec2::new((anim.width / 2) as f32, (anim.height / 2) as f32);
+            let frame = |(cel, &(x, y)): (&Cel, &(usize, usize))| {
+                let size = Vec2::new(cel.pixels.width as f32, cel.pixels.height as f32);
+                let corner = Vec2::new(x as f32, y as f32);
+                let offset = Vec2::new(cel.x as f32 - center.x, center.y - cel.y as f32);
+                (!cel.pixels.data.is_empty()).then(|| Frame {
+                    image: image.clone(),
+                    rect: Some(Rect::from_corners(corner, corner + size)),
+                    offset,
+                    mirrored: Vec2::new(-offset.x - size.x, offset.y),
+                })
+            };
+            Self { anim, frames: cels.iter().zip(places).map(frame).collect() }
+        };
+        indices.iter().zip(&reels).zip(&places).map(reel).collect()
     }
 
     pub fn at(&self, phase: i32) -> Option<&Frame> {
@@ -193,6 +251,13 @@ pub struct Art {
     missiles: HashMap<usize, [Reel; 2]>,
     /// As `MINES`; also in water.
     mines: [Reel; 2],
+    /// As `DRUMS`; in water.
+    drums: Vec<Reel>,
+    sunk_drum: Reel,
+    /// As `FIRES`, `SPARKS`. In one sheet with `smoke`, `fizzle`, `scorched`.
+    pub fires: Vec<Reel>,
+    pub sparks: Vec<Reel>,
+    scorched: Reel,
     fizzle: Reel,
     /// By color.
     pub pointers: Vec<Reel>,
@@ -234,6 +299,8 @@ pub struct Play {
     events: Vec<Event>,
     /// Id, position and angle of the bodies before the last tick.
     before: Vec<(u32, [i32; 2], i32)>,
+    /// Of the flames, ids ascend.
+    flames: Vec<(u32, [i32; 2])>,
     /// Left, right, up, down; also a press that is over before the next tick.
     held: [bool; 4],
     tapped: [bool; 4],
@@ -274,6 +341,13 @@ impl Play {
             self.before.iter().find(|b| b.0 == body.id).map_or((body.at, body.angle), |&(_, at, angle)| (at, angle));
         let mix = |a: i32, b: i32| a as f32 + (b as f32 - a as f32) * part;
         (world_at(from).lerp(world_at(body.at), part), mix(angle, body.angle) as i32)
+    }
+
+    /// World, shaken if it lies.
+    pub fn place_flame(&self, flame: &Flame, part: f32) -> Vec2 {
+        let from = self.flames.binary_search_by_key(&flame.id, |f| f.0).map_or(flame.at, |i| self.flames[i].1);
+        let shake = if flame.flying { Vec2::ZERO } else { world_at(flame.shake) };
+        world_at(from).lerp(world_at(flame.at), part) + shake
     }
 }
 
@@ -391,26 +465,36 @@ fn aims(worm: &Worm) -> bool {
 pub fn game(mut world: Physics, shapes: &[Shape], teams: usize, worms: usize, scheme: Scheme) -> Game {
     let width = world.land.bounds().x1;
     // Before the teams, as their tasks are.
-    let mut mines = Vec::new();
-    for n in 0..scheme.mines {
-        let middle = width * (2 * n + 1) / (2 * scheme.mines);
+    let mut things = Vec::new();
+    let (mut mines, mut drums) = (scheme.mines.max(0), scheme.drums.max(0));
+    let count = mines + drums;
+    for n in 0..count {
+        // In turn, a drum first. 0x44a4a0.
+        let drum = drums > 0 && (n & 1 == 0 || mines == 0);
+        *(if drum { &mut drums } else { &mut mines }) -= 1;
+        let shape = &shapes[if drum { shape::DRUM } else { shape::MISSILE }];
+        let middle = width * (2 * n + 1) / (2 * count);
         let mut columns = (0..width).step_by(4).flat_map(|d| [middle + d, middle - d]);
-        if let Some((x, y)) = columns.find_map(|x| Some((x, ground(&world.land, &shapes[shape::MISSILE], x, world.water)?))) {
-            world.spawn_mine([x * ONE, y * ONE], scheme.mine_fuse * 1000);
-            mines.push([x, y]);
+        if let Some((x, y)) = columns.find_map(|x| Some((x, ground(&world.land, shape, x, world.water)?))) {
+            if drum {
+                world.spawn_drum([x * ONE, y * ONE]);
+            } else {
+                world.spawn_mine([x * ONE, y * ONE], scheme.mine_fuse * 1000);
+            }
+            things.push([x, y]);
         }
     }
     let count = (teams * worms) as i32;
     let mut teams = vec![Vec::new(); teams];
     for n in 0..count {
         let middle = width * (2 * n + 1) / (2 * count);
-        // From there outward; beside a mine only if there is no other place.
+        // From there outward; beside a mine or drum only if there is no other place.
         let id = [MINE_CLEAR, 0].into_iter().find_map(|clear| {
             let mut columns = (0..width).step_by(4).flat_map(|d| [middle + d, middle - d]);
             columns.find_map(|x| {
                 let y = ground(&world.land, &shapes[shape::WORM], x, world.water)?;
                 let near = |m: &[i32; 2]| (m[0] - x).pow(2) + (m[1] - y).pow(2) < clear * clear;
-                if mines.iter().any(near) {
+                if things.iter().any(near) {
                     return None;
                 }
                 world.spawn_worm([x * ONE, y * ONE])
@@ -427,18 +511,24 @@ pub fn focus(game: &Game) -> Option<Vec2> {
     let bodies = game.world.bodies();
     let active = game.active().and_then(|a| bodies.iter().find(|b| b.id == a.worm));
     let dying = |b: &&Body| b.worm().is_some_and(|w| w.state == State::Dying);
-    // The middle of all of them.
-    let missiles = bodies.iter().filter(|b| matches!(b.kind, Kind::Missile(_))).map(|b| world_at(b.at));
-    let area = missiles.fold(None, |area: Option<Rect>, at| {
-        Some(area.map_or(Rect::from_corners(at, at), |area| area.union_point(at)))
-    });
-    if let Some(area) = area {
-        return Some(area.center());
+    // Of all of them.
+    let middle = |of: &mut dyn Iterator<Item = [i32; 2]>| {
+        let area = of.map(world_at).fold(None, |area: Option<Rect>, at| {
+            Some(area.map_or(Rect::from_corners(at, at), |area| area.union_point(at)))
+        });
+        area.map(|area| area.center())
+    };
+    if let Some(at) = middle(&mut bodies.iter().filter(|b| matches!(b.kind, Kind::Missile(_))).map(|b| b.at)) {
+        return Some(at);
     }
-    let body = bodies
-        .iter()
-        .find(dying)
-        .or(active.filter(|b| b.moving()))
+    let first = bodies.iter().find(dying).or(active.filter(|b| b.moving()));
+    // Kind 7, before mines and drums. 0x43f8c0.
+    if first.is_none()
+        && let Some(at) = middle(&mut game.world.flames().iter().map(|f| f.at))
+    {
+        return Some(at);
+    }
+    let body = first
         .or_else(|| bodies.iter().find(|b| matches!(&b.kind, Kind::Mine(m) if m.lit)))
         .or_else(|| bodies.iter().find(|b| b.moving()))
         .or(active)?;
@@ -488,7 +578,7 @@ pub enum Pointer {
 
 /// A sprite that plays once. In game pixels and ticks, y down.
 #[derive(Component)]
-struct Effect {
+pub struct Effect {
     reel: Reel,
     at: Vec2,
     speed: Vec2,
@@ -499,11 +589,13 @@ struct Effect {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kinds {
+pub enum Kinds {
     Flash,
     /// Of a blast.
     Smoke,
-    /// Of a missile.
+    /// Of a flame: smoke behind the bodies.
+    Haze,
+    /// Of a missile, of a burnt worm.
     Trail,
     /// Falls through everything, over and over.
     Casing,
@@ -516,7 +608,13 @@ impl Kinds {
             Kinds::Smoke => 2.0,
             // Behind the bodies.
             Kinds::Trail => 0.9,
+            // Between drums and flames. 0x12ff00.
+            Kinds::Haze => 0.8,
         }
+    }
+
+    fn is_smoke(self) -> bool {
+        matches!(self, Kinds::Smoke | Kinds::Haze)
     }
 
     /// Phase at which it is over.
@@ -549,7 +647,7 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
         let files = files.lock().unwrap().take().expect("the plugin is built once");
         let Files { shapes, main, water, fonts, hud, waves, icons, panel } = files;
         let files = Banks { shapes, main, water };
-        app.add_plugins((ui::plugin(fonts), hud::plugin(hud), water::plugin(waves), rope::plugin, weapon_box::plugin(icons), weapon_panel::plugin(panel)));
+        app.add_plugins((ui::plugin(fonts), hud::plugin(hud), water::plugin(waves), fire::plugin, rope::plugin, weapon_box::plugin(icons), weapon_panel::plugin(panel)));
         app.insert_resource(Time::<Fixed>::from_hz(50.0))
             .insert_resource(Arm { weapon: Weapon::Bazooka, fuse: 3, bounce: 30 })
             .init_resource::<Dice>()
@@ -586,7 +684,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     let mut reels = |from: usize, count: usize| -> Vec<Reel> {
         (from..from + count).map(|i| Reel::new(&files.main, i, images)).collect()
     };
-    let (pow, blast, flash, smoke) = (reels(POW, 4), reels(BLAST, 4), reels(FLASH, 4), reels(SMOKE, 3));
+    let (pow, blast, flash, drums) = (reels(POW, 4), reels(BLAST, 4), reels(FLASH, 4), reels(DRUMS, 4));
     let pointers = reels(POINTER, MAX_TEAMS);
     let [hits, casings] = [HITS, CASINGS].map(|of| of.map(|i| Reel::new(&files.main, i, images)));
     // 0x458dc0.
@@ -601,7 +699,11 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     ]
     .map(|(sprite, sunk)| (sprite, [Reel::new(&files.main, sprite - 2, images), Reel::new(&files.water, sunk, images)]));
     let mines = MINES.map(|i| Reel::new(&files.main, i, images));
-    let fizzle = Reel::new(&files.main, FIZZLE, images);
+    let sunk_drum = Reel::new(&files.water, SUNK_DRUM, images);
+    let burning: Vec<usize> = [FIZZLE, SCORCHED].into_iter().chain(FIRES).chain(SPARKS).chain(SMOKE..SMOKE + 3).collect();
+    let mut burning = Reel::sheet(&files.main, &burning, images).into_iter();
+    let [fizzle, scorched] = [(); 2].map(|_| burning.next().expect("one each"));
+    let [fires, sparks, smoke] = [4, 4, 3].map(|n| burning.by_ref().take(n).collect::<Vec<_>>());
     let trail = Reel::new(&files.main, TRAIL, images);
     let more = LEANING.iter().chain(&[FLY]).flat_map(|id| [id + 1, id + 2]);
     let worm = INFOS.iter().map(|i| i.id).chain(more).map(|id| {
@@ -623,6 +725,11 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         shapes: files.shapes.clone(),
         missiles: missiles.into(),
         mines,
+        drums,
+        sunk_drum,
+        fires,
+        sparks,
+        scorched,
         fizzle,
         pointers,
         trail,
@@ -782,6 +889,8 @@ fn tick(mut arm: ResMut<Arm>, mut shown: ResMut<Shown>, mut play: ResMut<Play>, 
     });
     play.before.clear();
     play.before.extend(shown.game.world.bodies().iter().map(|b| (b.id, b.at, b.angle)));
+    play.flames.clear();
+    play.flames.extend(shown.game.world.flames().iter().map(|f| (f.id, f.at)));
     let events = shown.game.tick(&play.inputs);
     play.inputs.clear();
     play.events.extend(events);
@@ -834,10 +943,12 @@ pub fn happen(
     mut dice: ResMut<Dice>,
     mut shown: ResMut<Shown>,
     mut play: ResMut<Play>,
+    old: Query<&Effect>,
 ) {
     if play.events.is_empty() {
         return;
     }
+    let mut smokes = old.iter().filter(|e| e.kind.is_smoke()).count();
     for event in std::mem::take(&mut play.events) {
         let pixels = |at: [i32; 2]| Vec2::new(at[0] as f32, at[1] as f32) / 65536.0;
         let effects = match event {
@@ -854,18 +965,26 @@ pub fn happen(
                 effects
             }
             // 0x410600.
-            Event::Dud(at) => (0..10)
-                .map(|_| Effect {
-                    speed: Vec2::new(dice.jitter(), dice.jitter()),
-                    kind: Kinds::Smoke,
-                    ..still(&art.fizzle, pixels(at), 0x20c + dice.roll() / 200)
-                })
-                .collect(),
-            Event::Flood(rows) => {
+            Event::Dud(at) => wisps(&art.fizzle, &mut dice, pixels(at), Kinds::Smoke, 10, smokes),
+            // 0x416f30.
+            Event::Smoke { at, puff: Puff::Scorched, count } => {
+                (0..count).map(|_| Effect { kind: Kinds::Trail, ..still(&art.scorched, pixels(at), 0xa3d) }).collect()
+            }
+            // 0x448070.
+            Event::Smoke { at, puff, count } => {
+                let reel = match puff {
+                    Puff::Hit => &art.smoke[0],
+                    Puff::Doused => &art.smoke[1],
+                    Puff::Flame | Puff::Scorched => &art.fizzle,
+                };
+                wisps(reel, &mut dice, pixels(at), Kinds::Haze, count, smokes)
+            }
+            Event::Flood(rows) | Event::Burn(rows) => {
                 shown.dirty.push(rows);
                 continue;
             }
         };
+        smokes += effects.iter().filter(|e| e.kind.is_smoke()).count();
         for effect in effects {
             commands.spawn((Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden, effect));
         }
@@ -874,6 +993,16 @@ pub fn happen(
 
 fn still(reel: &Reel, at: Vec2, step: i32) -> Effect {
     Effect { reel: reel.clone(), at, speed: Vec2::ZERO, phase: 0, step, kind: Kinds::Flash, flip: false }
+}
+
+/// As many as there may be, with `smokes` there already.
+fn wisps(reel: &Reel, dice: &mut Dice, at: Vec2, kind: Kinds, count: i32, smokes: usize) -> Vec<Effect> {
+    let wisp = |_| Effect {
+        speed: Vec2::new(dice.jitter(), dice.jitter()),
+        kind,
+        ..still(reel, at, 0x20c + dice.roll() / 200)
+    };
+    (0..count).take(MOST_SMOKE.saturating_sub(smokes)).map(wisp).collect()
 }
 
 /// 0x421f20.
@@ -952,8 +1081,9 @@ fn effects(
         }
         let frame = effect.reel.at(effect.phase);
         visibility.set_if_neq(if frame.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-        if let Some(Frame { image, offset, mirrored }) = frame {
+        if let Some(Frame { image, rect, offset, mirrored }) = frame {
             sprite.image = image.clone();
+            sprite.rect = *rect;
             sprite.flip_x = effect.flip;
             let offset = if effect.flip { mirrored } else { offset };
             let at = effect.at.floor();
@@ -962,7 +1092,7 @@ fn effects(
         effect.phase += effect.step;
         let speed = effect.speed;
         effect.at += speed;
-        if effect.kind == Kinds::Smoke {
+        if effect.kind.is_smoke() {
             // 0x44d6a0: rises.
             let push = Vec2::new(dice.jitter(), dice.jitter() - 0.15);
             effect.speed = (speed + push) * 0.95;
@@ -1056,13 +1186,21 @@ pub fn sync(
                 let blinks = mine.lit && mine.fuse * 4 / 1000 & 1 != 0;
                 (art.mines[blinks as usize].at(if body.in_water { 0 } else { angle }), false, None)
             }
+            // 0x40e430. Turns in 50 ticks; in water it has one frame.
+            Kind::Drum(drum) => {
+                let hot = (drum.heat * 4 / Drum::MOST).clamp(0, 3) as usize;
+                let reel = if body.in_water { &art.sunk_drum } else { &art.drums[hot] };
+                (reel.at(ticks % 50 * ONE / 50), false, None)
+            }
             Kind::Plain => (None, false, None),
         };
         let (image, offset) =
             frame.map(|f| (f.image.clone(), if flip { f.mirrored } else { f.offset })).unwrap_or_default();
         // (Not between two ticks: its way is in the frames.)
         let drawn = drawn.map_or(at, |[x, y]| round(Vec2::new(x as f32, -y as f32) / 65536.0));
-        (image, flip, Transform::from_translation((drawn + offset).extend(1.0)), drawn + offset - at)
+        // Drums are behind the others. Order 0x120001.
+        let z = if matches!(body.kind, Kind::Drum(_)) { 0.85 } else { 1.0 };
+        (image, flip, Transform::from_translation((drawn + offset).extend(z)), drawn + offset - at)
     };
 
     let mut seen = Vec::new();
@@ -1161,7 +1299,7 @@ pub fn sync(
                 }
                 Hud::Arrow => {
                     let up = ARROW_UP + gauge.arrow.up(place(body).0.y, part)?;
-                    Some((&art.arrow[shown.color(worm.team) as usize], ticks * ONE / 50, false, Vec2::Y * up, 3.0))
+                    Some((&art.arrow[shown.color(worm.team) as usize], ticks % 50 * ONE / 50, false, Vec2::Y * up, 3.0))
                 }
                 _ => None,
             }
@@ -1250,8 +1388,8 @@ mod tests {
     use super::*;
     use crate::setup::Setup;
 
-    /// Worms and mines.
-    const BODIES: usize = 8 + 4;
+    /// Worms, mines and drums.
+    const BODIES: usize = 8 + 4 + 4;
 
     fn count<C: Component>(app: &mut App) -> usize {
         app.world_mut().query::<&C>().iter(app.world()).count()
@@ -1308,7 +1446,7 @@ mod tests {
     fn throw(app: &mut App, weapon: Weapon, fuse: i32, power: i32) {
         let mut camera = app.world_mut().query_filtered::<&Transform, With<Camera2d>>();
         let camera = camera.single(app.world()).unwrap().translation.truncate();
-        let at = to_game(camera + Vec2::Y * 340.0 / app.world().resource::<Controls>().zoom);
+        let at = to_game(camera + Vec2::Y * 340.0);
         let throw = Throw { weapon, at, angle: 0, power, fuse, bounce: 30 };
         app.world_mut().resource_mut::<Play>().inputs.push(Input::Throw(throw));
     }
@@ -1400,6 +1538,52 @@ mod tests {
         assert_synced(app);
         updates(app, 100);
         assert_eq!(count::<Effect>(app), 0);
+    }
+
+    /// A drum bursts: its flames are shown, of one image, smoke, burn the land, and end.
+    #[test]
+    fn needs_game_a_drum_burns() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        let drum = physics(app).bodies().iter().find(|b| matches!(b.kind, Kind::Drum(_))).unwrap();
+        let (id, at) = (drum.id, drum.at);
+        assert_synced(app);
+        app.world_mut().resource_mut::<Play>().inputs.push(Input::Explode { at, size: 30 });
+        let (mut most, mut haze) = (0, 0);
+        for n in 0..3000 {
+            app.update();
+            let flames = physics(app).flames().len();
+            let mut fires = app.world_mut().query_filtered::<(&Sprite, &Visibility), With<fire::Fire>>();
+            let seen: Vec<_> = fires.iter(app.world()).filter(|(_, v)| **v != Visibility::Hidden).map(|(s, _)| s.clone()).collect();
+            assert!(seen.len() <= flames && seen.len() * 2 >= flames, "{} of {flames}", seen.len());
+            assert!(seen.iter().all(|s| s.image == seen[0].image && s.rect.is_some()));
+            let mut effects = app.world_mut().query::<(&Effect, &Sprite)>();
+            let smoke: Vec<_> = effects.iter(app.world()).filter(|(e, _)| e.kind == Kinds::Haze).collect();
+            haze = haze.max(smoke.len());
+            assert!(smoke.len() <= MOST_SMOKE);
+            most = most.max(flames);
+            if n > 10 && flames == 0 {
+                break;
+            }
+        }
+        assert!(physics(app).bodies().iter().all(|b| b.id != id));
+        assert!(most > 4 && haze > 0, "{most} {haze}");
+        assert!(physics(app).flames().is_empty());
+        updates(app, 200);
+        assert_eq!(count::<Effect>(app), 0);
+
+        // The map changes while it burns.
+        let drum = physics(app).bodies().iter().find(|b| matches!(b.kind, Kind::Drum(_)));
+        let at = drum.map(|b| b.at).expect("one is left");
+        app.world_mut().resource_mut::<Play>().inputs.push(Input::Explode { at, size: 30 });
+        updates(app, 20);
+        assert!(!physics(app).flames().is_empty());
+        key(app, window, KeyCode::KeyN);
+        updates(app, 2);
+        assert!(physics(app).flames().is_empty());
+        let mut fires = app.world_mut().query_filtered::<&Visibility, With<fire::Fire>>();
+        assert!(fires.iter(app.world()).all(|v| *v == Visibility::Hidden));
+        assert_synced(app);
     }
 
     fn game(app: &App) -> &Game {
@@ -1750,6 +1934,9 @@ mod tests {
             let shown = query.iter(app.world()).filter(|(.., v)| **v != Visibility::Hidden);
             shown.map(|(p, t, _)| (matches!(p, Pointer::Arrow(_)), t.translation.truncate())).collect::<Vec<_>>()
         };
+        // Closer, the camera keeps up with it for longer.
+        app.world_mut().resource_mut::<Controls>().zoom = 1.0;
+        app.update();
         app.world_mut().resource_mut::<Shown>().game.world.wind = 0;
         throw(app, Weapon::Bazooka, 3000, ONE);
         while missiles(app) == 0 {
@@ -1920,8 +2107,10 @@ mod tests {
         assert!(game(app).teams[0].worms[0].gone && !physics(app).bodies().iter().any(|b| b.id == first));
         assert_ne!(turns[1], turns[2]);
 
-        // The water takes the rest.
-        app.world_mut().resource_mut::<Shown>().game.world.water = 0;
+        // The water takes the rest, land too: a drum under water on land would be busy for ever.
+        let world = &mut app.world_mut().resource_mut::<Shown>().game.world;
+        world.land.flood(0..world.water);
+        world.water = 0;
         while !game(app).ended() {
             step(app, &mut turns);
             assert!(physics(app).ticks() < 20_000);

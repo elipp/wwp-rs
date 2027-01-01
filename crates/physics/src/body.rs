@@ -1,5 +1,6 @@
 //! `GameCollisionTask` (0x40b930) and what a step does to one body alone. Ropes: `rope`.
 
+use crate::drum::Drum;
 use crate::fixed::{ONE, div, mul};
 use crate::mine::Mine;
 use crate::missile::Missile;
@@ -17,6 +18,7 @@ pub mod layer {
     pub const MINE: u32 = 8;
     pub const GRAVE: u32 = 0xb;
     pub const MISSILE: u32 = 0xd;
+    pub const DRUM: u32 = 0xf;
 }
 
 /// Bits of `Body::collides` that are no layers.
@@ -35,6 +37,7 @@ pub enum Kind {
     Plain,
     Missile(Missile),
     Mine(Mine),
+    Drum(Drum),
     Worm(Worm),
     Grave(Grave),
 }
@@ -185,7 +188,8 @@ impl Body {
             return;
         }
         let difference = theirs - ours;
-        let impulse = if difference.abs() < STILL { 0 } else { mul(difference, ONE / 2) };
+        // A small one goes over whole.
+        let impulse = if difference.abs() < STILL { difference } else { mul(difference, ONE / 2) };
         self.speed[across] += div(impulse, self.mass);
         other.speed[across] -= div(impulse, other.mass);
         other.settle();

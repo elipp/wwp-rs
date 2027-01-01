@@ -42,8 +42,9 @@ pub struct Scheme {
     pub show_round: bool,
     pub fall_damage: bool,
     /// On the map from the start; whoever makes the world puts them there. +0x545b. (Byte 0x16 = 5: 8 objects, each other
-    /// one an oil drum, which are not ported.)
+    /// one an oil drum.)
     pub mines: i32,
+    pub drums: i32,
     /// s. Byte 0x17.
     pub mine_fuse: i32,
     /// Some of them are. Byte 0x18.
@@ -74,6 +75,7 @@ impl Default for Scheme {
             show_round: false,
             fall_damage: true,
             mines: 4,
+            drums: 4,
             mine_fuse: 3,
             duds: true,
             charge_all: false,
@@ -712,7 +714,7 @@ impl Game {
             }
             return;
         };
-        self.world.calm_mines();
+        self.world.calm();
         let total = |ally| self.teams.iter().filter(|t| t.ally == ally).map(Team::health).sum::<i32>();
         let best = (0..self.next.len()).max_by_key(|&ally| (total(ally), std::cmp::Reverse(ally)));
         let wins = |t: &Team| t.health() > 0 && (self.scheme.sudden != Sudden::End || Some(t.ally) == best);

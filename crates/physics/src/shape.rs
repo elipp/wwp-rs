@@ -5,6 +5,7 @@ use loader::img::Img;
 
 pub const MISSILE: usize = 2;
 pub const WORM: usize = 3;
+pub const DRUM: usize = 9;
 
 /// Ids 2..: x0, y0, x1, y1 (exclusive) and the pixel that is at the body's position.
 const CUTS: [[i32; 6]; 8] = [

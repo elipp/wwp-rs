@@ -22,10 +22,12 @@ use crate::play::{self, Art, Play};
 use crate::setup::{Color, Setup, Team};
 use crate::view::{self, rgba};
 use crate::weapon_panel::Panel;
-use crate::{hud, rope, ui, water, weapon_box, weapon_panel};
+use crate::{fire, hud, rope, ui, water, weapon_box, weapon_panel};
 
 const TILE: i32 = 128;
 const MAX_ZOOM: f32 = 16.0;
+/// Of the wheel's steps: the first zoom from the one that shows the whole map.
+const CLOSER: f32 = 2.0;
 /// How fast the camera follows: 1 / s.
 const FOLLOW: f32 = 6.0;
 /// s without following after a pan. 0x44bd50.
@@ -140,7 +142,7 @@ pub fn plugin(maps: Maps) -> impl Fn(&mut App) + Send + Sync + 'static {
                     choose,
                     show.run_if(resource_changed::<Maps>),
                     look,
-                    (play::happen, upload, play::sync, rope::draw, weapon_box::draw, play::point, water::flow, hud::clocks, hud::teams, hud::gauge, hud::line, weapon_panel::draw, ui::text, ui::place).run_if(resource_exists::<Shown>).chain(),
+                    (play::happen, upload, play::sync, fire::draw, rope::draw, weapon_box::draw, play::point, water::flow, hud::clocks, hud::teams, hud::gauge, hud::line, weapon_panel::draw, ui::text, ui::place).run_if(resource_exists::<Shown>).chain(),
                     title,
                 )
                     .chain(),
@@ -285,7 +287,7 @@ fn look(
     let map = shown.game.world.land.bounds();
     let size = Vec2::new(map.x1 as f32, map.y1 as f32);
     if controls.zoom == 0.0 {
-        controls.zoom = (window.physical_size().as_vec2() / size).min_element().floor().clamp(1.0, MAX_ZOOM);
+        controls.zoom = ((window.physical_size().as_vec2() / size).min_element().floor().max(1.0) + CLOSER).min(MAX_ZOOM);
         controls.center = Vec2::new(size.x, -size.y) / 2.0;
     }
 

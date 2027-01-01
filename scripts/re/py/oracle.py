@@ -2,6 +2,7 @@
 #   env -u UV_PROJECT -u UV_PROJECT_ENVIRONMENT uv run -q --no-project --with unicorn scripts/re/py/oracle.py FLIGHTS SEED > FILE
 #   ... oracle.py bullets COUNT SEED > FILE  (for crates/physics/src/gun.rs)
 #   ... oracle.py mines COUNT SEED > FILE    (for crates/physics/src/mine.rs)
+#   ... oracle.py flames COUNT SEED > FILE   (for crates/physics/src/flame.rs)
 #   ... oracle.py ropes COUNT SEED > FILE    (for crates/physics/src/rope.rs)
 # Real: weapons' table 0x461410, aim 0x41e6b0, launch 0x421f20, constructor 0x4133f0, step 0x408750 with masks, the missiles' parent
 # (Task_Filter, 0x447ae0) with update 0x413d10, clusters 0x4139d0, destructor 0x414620, craters 0x492ff0.
@@ -538,7 +539,112 @@ def mines(count, seed):
     print(seen, hits, file=sys.stderr)
     print('under water:', [hex(call(0x458dc0, 0, v)) for v in (0x2d, 0x34, 0x59)], file=sys.stderr)
 
-if sys.argv[1] == 'mines': mines(int(sys.argv[2]), int(sys.argv[3]))
+# Drums 0x40df30, 0x40e4e0 and flames 0x448400, 0x4488e0, 0x4485f0, 0x448710, 0x448300, burning 0x493170 with its shapes 0x4916f0. Explosions
+# reach both parents, by a bit of code of ours in place of 0x438150. Other bodies are of the base class: only pushed.
+def flames(count, seed):
+    global base
+    from dec import R, direc, img
+    rng = random.Random(seed)
+    table()
+    landscape()
+    put(scape, 0x83726c)
+    _, width, height, _, pixels, stride, *_ = img(direc(open(R + 'data/Gfx/Gfx.dir', 'rb').read())['masks.img'][0])
+    masks = alloc(0x2c)
+    call(0x401660, masks, width, height, 1)
+    put(masks, 0x8152cc)
+    for y in range(height):
+        for x in range(width):
+            if pixels[y * stride + x]: call(0x404160, masks, x, y, 1)
+    drum_mask = alloc(0x9c)
+    call(0x4933c0, drum_mask, 0x1e5, 7, 0x1f9, 0x26, 0x1ef, 0x16, masks)
+    call(0x4916f0, scape, masks)
+    # [to] = drums' parent, [to + 4] = flames', [to + 8..] = size, x, y, data
+    to, code = alloc(32), alloc(128)
+    ask = lambda parent: b'\xff\x35' + struct.pack('<I', to + 20) + b'\x68\x08\4\0\0\x6a\x1d\x6a\0' \
+        + b'\x8b\x0d' + struct.pack('<I', parent) + b'\xb8\x50\x7c\x44\0\xff\xd0'
+    mu.mem_write(code, b''.join(b'\xff\x35' + struct.pack('<I', to + 4 * k) for k in (4, 3, 2))
+        + b'\xb9' + struct.pack('<I', scape) + b'\xb8\xf0\x2f\x49\0\xff\xd0' + ask(to) + ask(to + 4) + b'\xc2\x18\0')
+    base = top
+    global message
+    def message(_, a):
+        if a[3] == 0x1d:
+            kind, x, y, strength, size = get(a[5], 5)
+            put(to + 8, size, x >> 16, y >> 16, a[5])
+            return code
+    stub(0x43f750, 4, lambda *_: 0)               # a puff
+    stub(0x43f8c0, 0xc, lambda *_: 0)             # the camera
+    stub(0x40a0d0, 0x10, lambda *_: 0)            # a body's sound
+    watch(0x40e280, 'drums')
+    watch(0x448400, 'flames')
+    watch(0x44802c, 'flames over 200')
+    watch(0x4487c0, 'burns a body')
+    watch(0x4482a8, 'holes')
+    watch(0x44867a, 'turns round')
+    watch(0x448adb, 'doused')
+    watch(0x448366, 'fanned')
+    print('# By scripts/re/py/oracle.py flames', count, seed, 'from w2.exe\'s own code.')
+    print('size', W, H)
+    seen = {}
+    for n in range(count):
+        if n % 5 == 0:
+            rects = terrain(rng)
+            print('land', *(v for r in rects for v in r))
+        water, wind, start = rng.choice((10000, rng.randint(150, H))), rng.randint(-0x6000, 0x6000), rng.getrandbits(32)
+        game = Game(rects, water, wind, start)
+        put(game.g + 0x20, scape)
+        put(game.g + 0x600, 1)
+        put(game.g + 0x164 + 9 * 4, drum_mask)
+        fires = alloc(0xa8)
+        call(0x447d00, fires, get(game.parent + 4), 0x15, 0)
+        for parent in (game.parent, fires): call(0x447d90, parent, 0x1d)
+        call(0x447d90, fires, 3)
+        put(to, game.parent, fires)
+        middle = rng.randint(60, W - 60)
+        place = lambda: [max(20, min(W - 20, middle + rng.randint(-150, 150))) * 65536, rng.randint(20, 250) * 65536]
+        drums, others = [place() for _ in range(rng.randint(1, 5))], [place() for _ in range(rng.randint(0, 4))]
+        print('case', water, wind, start, len(drums), *(v for at in drums + others for v in at))
+        bodies, made = [], []
+        for at in drums:
+            drum = alloc(0x114)
+            call(0x40df30, drum, game.parent, *at, 1)
+            bodies.append(drum)
+        for at in others:
+            body = alloc(0x400)
+            call(0x40b930, body, game.parent, 3, 2)
+            put(body + 0x84, *at)
+            put(body + 0x38, 2, 2, 1)                 # collides, mask, active
+            put(body + 0x6c, 0x9999, 0x9999)
+            bodies.append(body)
+        data, first = alloc(32), rng.randint(5, 60)
+        for tick in range(1, 700):
+            game.step()
+            if tick == first or rng.random() < 0.005:
+                size, at = rng.choice((25, 50)), [get(bodies[0] + 0x84 + 4 * k) + rng.randint(-20, 20) * 65536 for k in range(2)]
+                if tick != first: at = place()
+                call(0x492ff0, scape, size, at[0] >> 16, at[1] >> 16)
+                put(data, 1, *at, 100, size, 0, 0)
+                for parent in (game.parent, fires): call(0x447c50, parent, 0, 0x1d, 28, data)
+                print('blast', tick, size, *at)
+            game.update()
+            call(0x447c50, fires, 0, 3, 0, 0)
+            call(0x4383e0, fires)
+            game.after()
+            if tick % 20 == 0:
+                number, at = get(fires + 0x14, 2)
+                hash = 0
+                for f in (get(at + 4 * i) for i in range(number)):
+                    for k in (0x48, 0x4c, 0x50, 0x54, 0x3c, 0x40, 0x5c, 0x60, 0x68, 0x6c, 0xa4): hash = (hash * 31 + get(f + k)) & 0xffffffff
+                seen['most'] = max(seen.get('most', 0), number)
+                image = get(scape + 0x900)
+                bits, stride = get(image + 0x18, 2)
+                solid = int.from_bytes(mu.mem_read(bits, stride * H), 'little').bit_count()
+                left = game.missiles()
+                print('at', tick, game.seed(), solid, number, hash, *(v for n, b in enumerate(bodies) if b in left
+                    for v in get(b + 0x84, 2) + get(b + 0x90, 2) + ([get(b + 0x104)] if n < len(drums) else [0])))
+    print(seen, hits, file=sys.stderr)
+
+if sys.argv[1] == 'flames': flames(int(sys.argv[2]), int(sys.argv[3]))
+elif sys.argv[1] == 'mines': mines(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'ropes': ropes(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'bullets': bullets(int(sys.argv[2]), int(sys.argv[3]))
 else: main()

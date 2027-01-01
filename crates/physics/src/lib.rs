@@ -3,7 +3,9 @@
 
 pub mod anim;
 pub mod body;
+pub mod drum;
 pub mod fixed;
+pub mod flame;
 mod gun;
 pub mod mine;
 pub mod missile;

@@ -4,6 +4,7 @@ use land::{Land, Rect};
 
 use crate::body::{Body, Grave, Kind, POINT, Side, WATER, layer, travel};
 use crate::fixed::{ONE, div, mul, normalize, random};
+use crate::flame::Flame;
 use crate::mine::Bag;
 use crate::missile::Throw;
 use crate::shape::{MISSILE, Shape};
@@ -44,8 +45,24 @@ pub enum Event {
     Shot { weapon: Weapon, from: [i32; 2], facing: i32, impact: Option<Impact> },
     /// The water took it.
     Flood(Rect),
+    /// A flame took some land.
+    Burn(Rect),
+    Smoke { at: [i32; 2], puff: Puff, count: i32 },
     /// A mine that went out instead of off.
     Dud([i32; 2]),
+}
+
+/// By the engine's sprite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Puff {
+    /// 0x273, a flame's.
+    Flame,
+    /// 0x26d, where it burnt something.
+    Hit,
+    /// 0x26e, the water put it out.
+    Doused,
+    /// 0x8f, of a burnt worm.
+    Scorched,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +111,8 @@ pub struct World {
     pub(crate) shapes: Vec<Shape>,
     /// In the order they came.
     pub(crate) bodies: Vec<Body>,
+    /// In the order they came.
+    pub(crate) flames: Vec<Flame>,
     /// Indices of `bodies` in the order of steps and of tests within a layer; a change of layer moves one to the end.
     /// Holes close after the tick.
     slots: Vec<Option<usize>>,
@@ -137,6 +156,7 @@ impl World {
             land,
             shapes,
             bodies: Vec::new(),
+            flames: Vec::new(),
             slots: Vec::new(),
             water,
             rise: None,
@@ -163,6 +183,10 @@ impl World {
 
     pub fn bodies(&self) -> &[Body] {
         &self.bodies
+    }
+
+    pub fn flames(&self) -> &[Flame] {
+        &self.flames
     }
 
     pub fn ticks(&self) -> i32 {
@@ -240,10 +264,16 @@ impl World {
     }
 
     pub fn spawn(&mut self, body: Body) -> u32 {
-        self.last_id += 1;
+        let id = self.new_id();
         self.slots.push(Some(self.bodies.len()));
-        self.bodies.push(Body { id: self.last_id, ..body });
+        self.bodies.push(Body { id, ..body });
         self.marked = None;
+        id
+    }
+
+    /// Of bodies and flames.
+    pub(crate) fn new_id(&mut self) -> u32 {
+        self.last_id += 1;
         self.last_id
     }
 
@@ -284,10 +314,13 @@ impl World {
             match self.bodies[i].kind {
                 Kind::Missile(_) => self.update_missile(i),
                 Kind::Mine(_) => self.update_mine(i),
+                Kind::Drum(_) => self.update_drum(i),
                 _ => {}
             }
             i += 1;
         }
+        // 0x44a1b0: after the missiles' parent, before the teams.
+        self.update_flames();
         for i in 0..self.bodies.len() {
             if let Kind::Worm(_) = self.bodies[i].kind {
                 self.update_worm(i);
@@ -306,6 +339,7 @@ impl World {
 
     /// Removes what is gone. 0x4082a0.
     fn sweep(&mut self) {
+        self.flames.retain(|f| !f.gone);
         if self.bodies.iter().any(|b| b.gone) {
             let mut kept = 0;
             let moved: Vec<_> = self
@@ -473,6 +507,8 @@ impl World {
         if let Other::Body(j) = other {
             let dealt = match self.bodies[j].kind {
                 Kind::Worm(_) => self.worm_is_hit(j, i, side),
+                // As land. vf10, 0x40e200.
+                Kind::Drum(_) => false,
                 _ => self.share(j, i, side),
             };
             if dealt {
@@ -611,6 +647,7 @@ impl World {
     pub(crate) fn blast(&mut self, at: [i32; 2], size: i32, strength: i32, most: i32) {
         let crater = self.land.explode(size, at[0] >> 16, at[1] >> 16);
         self.events.push(Event::Explosion { at, size, crater });
+        self.fan(at, size);
         let radius = (2 * size + 4) * ONE;
         for i in 0..self.bodies.len() {
             let body = &mut self.bodies[i];
@@ -632,6 +669,9 @@ impl World {
                     // Up or down only.
                     body.speed[0] = 0;
                     continue;
+                }
+                if let Kind::Drum(drum) = &mut body.kind {
+                    drum.burst = true;
                 }
                 body.damage += damage;
                 if body.worm().is_some() {

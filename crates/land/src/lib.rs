@@ -12,6 +12,10 @@ use mask::Mask;
 
 /// Width of an indestructible border.
 const BORDER: i32 = 8;
+/// A flame's holes: side and the pixel that is at the flame, both axes. 0x4916f0.
+const BURNS: [(i32, i32); 4] = [(6, 3), (5, 2), (4, 2), (3, 1)];
+/// Their rim's width. 0x491460.
+const BURN_RIM: i32 = 5;
 /// Its stripes, 0x47f270.
 const STRIPES: [[u8; 4]; 2] = [[255, 128, 128, 255], [255, 255, 128, 255]];
 const SKY: [u8; 4] = [0; 4];
@@ -146,13 +150,7 @@ impl Land {
         // 0x491ba0.
         let Crater { hole, rim } = Crater::new(size * 15 / 100);
         for (x, y) in hole.pixels(x, y, self.clip) {
-            // Even where it is dug out already.
-            if self.soil_mask.get(x, y) {
-                self.paint(x, y, self.soil[((y & 255) << 8 | x & 255) as usize]);
-            } else {
-                self.paint(x, y, SKY);
-            }
-            self.solid.set(x, y, false);
+            self.dig(x, y);
         }
         for (px, py) in rim.pixels(x, y, self.clip) {
             if !hole.contains(px - x, py - y) && self.solid.get(px, py) {
@@ -161,6 +159,42 @@ impl Land {
         }
         let r = rim.0;
         Rect { x0: x - r, y0: y - r, x1: x + r + 1, y1: y + r + 1 }.intersect(self.clip)
+    }
+
+    /// A flame's hole, `n` of `BURNS`. vf3, 0x493170, shapes 0xc..=0xf.
+    pub fn burn(&mut self, n: usize, x: i32, y: i32) -> Option<Rect> {
+        if self.indestructible {
+            return None;
+        }
+        let (side, origin) = BURNS[n];
+        let (x0, y0) = (x - origin, y - origin);
+        // A square without its corner pixels, `by` px larger each way.
+        let pixels = |by: i32, clip: Rect| {
+            let all = Rect { x0: x0 - by, y0: y0 - by, x1: x0 + side + by, y1: y0 + side + by };
+            let corner = move |x, y| (x == all.x0 || x == all.x1 - 1) && (y == all.y0 || y == all.y1 - 1);
+            let part = all.intersect(clip)?;
+            Some((part, (part.y0..part.y1).flat_map(move |y| (part.x0..part.x1).map(move |x| (x, y))).filter(move |&(x, y)| !corner(x, y))))
+        };
+        for (x, y) in pixels(0, self.clip).into_iter().flat_map(|p| p.1) {
+            self.dig(x, y);
+        }
+        let (part, rim) = pixels(BURN_RIM, self.clip)?;
+        for (x, y) in rim {
+            if self.solid.get(x, y) {
+                self.paint(x, y, self.rim);
+            }
+        }
+        Some(part)
+    }
+
+    /// Takes a pixel out; even where it is dug out already. Of 0x491ba0.
+    fn dig(&mut self, x: i32, y: i32) {
+        if self.soil_mask.get(x, y) {
+            self.paint(x, y, self.soil[((y & 255) << 8 | x & 255) as usize]);
+        } else {
+            self.paint(x, y, SKY);
+        }
+        self.solid.set(x, y, false);
     }
 
     /// The water takes these rows, borders too. Returns what changed. vf8, 0x493270.
@@ -240,6 +274,28 @@ mod tests {
         ] {
             assert_eq!((land.solid(270 + dx, 150), land.color(270 + dx, 150)), (solid, color), "{dx}");
         }
+    }
+
+    #[test]
+    fn a_flame_burns_a_hole() {
+        let mut land = land(0);
+        assert_eq!(land.burn(0, 270, 150), Some(Rect { x0: 262, y0: 142, x1: 278, y1: 158 }));
+        for (dx, solid, color) in [
+            (-9, true, GROUND),
+            (-8, true, RIM),
+            (-4, true, RIM),
+            (-3, false, soil_at(267, 150)),
+            (2, false, soil_at(272, 150)),
+            (3, true, RIM),
+            (7, true, RIM),
+            (8, true, GROUND),
+        ] {
+            assert_eq!((land.solid(270 + dx, 150), land.color(270 + dx, 150)), (solid, color), "{dx}");
+        }
+        assert!(land.solid(267, 147) && !land.solid(268, 147));
+        land.burn(3, 100, 100);
+        let holes = (98..103).flat_map(|y| (98..103).map(move |x| (x, y))).filter(|&(x, y)| !land.solid(x, y));
+        assert_eq!(holes.collect::<Vec<_>>(), [(100, 99), (99, 100), (100, 100), (101, 100), (100, 101)]);
     }
 
     #[test]

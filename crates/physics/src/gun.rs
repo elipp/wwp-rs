@@ -1,6 +1,6 @@
 //! Bullets: no bodies, they hit at once. 0x41f410.
 
-use crate::body::layer;
+use crate::body::{Kind, layer};
 use crate::fixed::{ONE, cos, mul, sin};
 use crate::weapon::{Gun, Hit};
 use crate::world::{Event, Impact, World};
@@ -78,11 +78,16 @@ impl World {
             let distance = Some((dx + dy >> 16) - 4).filter(|&d| d >= 4).unwrap_or(0);
             let damage = (2 * reach - distance) * gun.size / (2 * reach);
             let push = if j == i { push.map(|p| -p) } else { push };
-            if body.worm().is_some() {
-                self.worm_is_shot(j, gun.hit, damage, push);
-            } else {
-                self.bodies[j].impulse(push);
-            }
+            self.strike_one(j, gun.hit, damage, push);
+        }
+    }
+
+    /// Message 0x4c. A flame's is the shotgun's: 2.
+    pub(crate) fn strike_one(&mut self, i: usize, hit: Hit, damage: i32, push: [i32; 2]) {
+        match self.bodies[i].kind {
+            Kind::Worm(_) => self.worm_is_shot(i, hit, damage, push),
+            Kind::Drum(_) => self.drum_is_shot(i, hit, damage),
+            _ => self.bodies[i].impulse(push),
         }
     }
 
@@ -99,7 +104,8 @@ impl World {
                 worm.hits += 1;
             }
             Hit::Uzi => worm.fall_damage = fall_damage,
-            Hit::Shotgun | Hit::Handgun => {}
+            Hit::Shotgun => worm.scorch = ONE,
+            Hit::Handgun => {}
         }
         let cries = tick - worm.cried > QUIET;
         if cries {

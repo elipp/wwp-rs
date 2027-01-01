@@ -102,7 +102,8 @@ impl World {
     }
 
     /// Message 0x16: the round is over.
-    pub(crate) fn calm_mines(&mut self) {
+    pub(crate) fn calm(&mut self) {
+        self.calm_flames();
         for body in &mut self.bodies {
             if let Kind::Mine(mine) = &mut body.kind {
                 (mine.live, mine.lit) = (false, false);
