@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::fixed::ONE;
+use crate::flame::Fuel;
 
 /// With its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -33,6 +34,7 @@ pub enum Weapon {
     PneumaticDrill = 33,
     BaseballBat = 35,
     NinjaRope = 37,
+    PetrolBomb = 47,
     Skunk = 48,
 }
 
@@ -82,6 +84,8 @@ pub struct Shell {
     pub(crate) friction: i32,
     /// +0xa4 = 3.
     pub walk: Option<Walk>,
+    /// Lit where it bursts. +0xf0 = 2, +0xf8..+0x104.
+    pub(crate) fire: Option<Fuel>,
 }
 
 /// Of a missile that walks: `animal`. Offsets as in `Shell`.
@@ -372,6 +376,7 @@ const ROCKET: Shell = Shell {
     bounce: 1,
     friction: 0,
     walk: None,
+    fire: None,
 };
 
 /// Bursts by its fuse.
@@ -391,6 +396,7 @@ const BOMB: Shell = Shell {
     bounce: 0,
     friction: 100,
     walk: None,
+    fire: None,
 };
 
 const BAZOOKA: Row = Row {
@@ -490,6 +496,23 @@ const BANANA_BOMB: Row = Row {
     lowest: 0,
     highest: ONE,
     hand: throwing(0x252, 0x14b),
+};
+
+/// Bursts by touch, thrown as the grenade.
+const PETROL_BOMB: Row = Row {
+    load: Load::Missile(Shell {
+        strength: 75,
+        size: 15,
+        sprite: 0x43,
+        faces: Faces::Angle,
+        trail: 0,
+        wind: 0,
+        friction: 100,
+        fire: Some(Fuel { life: 4000, every: 100, spreads: 20, lasts: true }),
+        ..ROCKET
+    }),
+    hand: throwing(0x255, 0x14e),
+    ..GRENADE
 };
 
 const SHOTGUN: Row = gun(
@@ -739,7 +762,7 @@ const BASEBALL_BAT: Row = Row {
 };
 
 impl Weapon {
-    pub const ALL: [Weapon; 22] = [
+    pub const ALL: [Weapon; 23] = [
         Weapon::Bazooka,
         Weapon::Mortar,
         Weapon::Grenade,
@@ -761,6 +784,7 @@ impl Weapon {
         Weapon::PneumaticDrill,
         Weapon::BaseballBat,
         Weapon::NinjaRope,
+        Weapon::PetrolBomb,
         Weapon::Skunk,
     ];
 
@@ -809,6 +833,7 @@ impl Weapon {
             Weapon::PneumaticDrill => &PNEUMATIC_DRILL,
             Weapon::BaseballBat => &BASEBALL_BAT,
             Weapon::NinjaRope => &NINJA_ROPE,
+            Weapon::PetrolBomb => &PETROL_BOMB,
             Weapon::Skunk => &SKUNK,
         }
     }
@@ -892,6 +917,7 @@ impl Default for Stock {
             .with(Weapon::PneumaticDrill, 3)
             .with(Weapon::BaseballBat, 1)
             .with(Weapon::NinjaRope, 5)
+            .with(Weapon::PetrolBomb, 2)
             .with(Weapon::Skunk, 1)
     }
 }

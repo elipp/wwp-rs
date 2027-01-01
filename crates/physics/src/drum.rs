@@ -10,7 +10,7 @@ use crate::world::World;
 /// Land, standing worms, those that act, crates and water. Not each other.
 const COLLIDES: u32 = 0x10060e;
 const SIZE: i32 = 50;
-const FUEL: Fuel = Fuel { life: 5000, every: 100, spreads: 15 };
+const FUEL: Fuel = Fuel { life: 5000, every: 100, spreads: 15, lasts: false };
 /// Of its four flames, each way.
 const SPEED: i32 = 8 * ONE;
 

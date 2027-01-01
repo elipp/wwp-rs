@@ -3,6 +3,7 @@
 #   ... oracle.py bullets COUNT SEED > FILE  (for crates/physics/src/gun.rs)
 #   ... oracle.py mines COUNT SEED > FILE    (for crates/physics/src/mine.rs)
 #   ... oracle.py flames COUNT SEED > FILE   (for crates/physics/src/flame.rs)
+#   ... oracle.py petrol COUNT SEED > FILE   (for crates/physics/src/flame.rs)
 #   ... oracle.py ropes COUNT SEED > FILE    (for crates/physics/src/rope.rs)
 #   ... oracle.py gas COUNT SEED > FILE      (for crates/physics/src/gas.rs)
 #   ... oracle.py animals COUNT SEED > FILE  (for crates/physics/src/animal.rs)
@@ -19,6 +20,7 @@ W, H = 640, 400
 WEAPONS = {'bazooka': 1, 'mortar': 3, 'grenade': 6, 'cluster': 7, 'banana': 8, 'dynamite': 21}
 GUNS = {'shotgun': 11, 'handgun': 12, 'uzi': 13, 'minigun': 14}
 ANIMALS = {'sheep': 23, 'skunk': 48}
+PETROL = {'petrol': 47}
 GRAVITY = 0x3d70
 s32 = lambda v: (v & 0xffffffff) - ((v & 0x80000000) << 1)
 
@@ -131,6 +133,7 @@ def table():
     mu.mem_write(scheme + 0xc3, bytes([10, 1, 0, 5, 50, 100, 50, 4]))
     mu.mem_write(scheme + 0xcb, bytes([10, 1, 0, 3, 75, 100, 50, 20]))
     mu.mem_write(scheme + 0x175, bytes([10, 1, 0, 3, 30, 100, 0, 10, 5]))
+    mu.mem_write(scheme + 0x137, bytes([40, 2, 1, 0, 15, 75, 0, 40, 80, 100]))
     call(0x461410, 0, scheme)
 
 scape = 0
@@ -146,7 +149,7 @@ def bitmap():
     put(image, 0x8152cc)
     return image
 
-row = lambda weapon: 0xa1dd08 + {**WEAPONS, **GUNS, **ANIMALS}[weapon] * 0x1d4
+row = lambda weapon: 0xa1dd08 + {**WEAPONS, **GUNS, **ANIMALS, **PETROL}[weapon] * 0x1d4
 
 class Game:
     def __init__(self, rects, water, wind, seed):
@@ -546,7 +549,8 @@ def mines(count, seed):
 
 # Drums 0x40df30, 0x40e4e0 and flames 0x448400, 0x4488e0, 0x4485f0, 0x448710, 0x448300, burning 0x493170 with its shapes 0x4916f0. Explosions
 # reach both parents, by a bit of code of ours in place of 0x438150. Other bodies are of the base class: only pushed.
-def flames(count, seed):
+# `petrol`: one is thrown among other bodies, instead of the drums; message 0x19 as between turns.
+def flames(count, seed, petrol=False):
     global base
     from dec import R, direc, img
     rng = random.Random(seed)
@@ -587,7 +591,7 @@ def flames(count, seed):
     watch(0x44867a, 'turns round')
     watch(0x448adb, 'doused')
     watch(0x448366, 'fanned')
-    print('# By scripts/re/py/oracle.py flames', count, seed, 'from w2.exe\'s own code.')
+    print('# By scripts/re/py/oracle.py', sys.argv[1], count, seed, 'from w2.exe\'s own code.')
     print('size', W, H)
     seen = {}
     for n in range(count):
@@ -603,11 +607,16 @@ def flames(count, seed):
         call(0x447d00, fires, get(game.parent + 4), 0x15, 0)
         for parent in (game.parent, fires): call(0x447d90, parent, 0x1d)
         call(0x447d90, fires, 3)
+        call(0x447d90, fires, 0x19)
         put(to, game.parent, fires)
         middle = rng.randint(60, W - 60)
         place = lambda: [max(20, min(W - 20, middle + rng.randint(-150, 150))) * 65536, rng.randint(20, 250) * 65536]
         drums, others = [place() for _ in range(rng.randint(1, 5))], [place() for _ in range(rng.randint(0, 4))]
-        print('case', water, wind, start, len(drums), *(v for at in drums + others for v in at))
+        if petrol:
+            drums, others = [], [place() for _ in range(rng.randint(0, 6))]
+            thrown, angle, power = place(), rng.randint(0, 0xffff), rng.randint(0, 0xc000)
+            print('petrol', water, wind, start, *thrown, angle, power, *(v for at in others for v in at))
+        else: print('case', water, wind, start, len(drums), *(v for at in drums + others for v in at))
         bodies, made = [], []
         for at in drums:
             drum = alloc(0x114)
@@ -621,9 +630,12 @@ def flames(count, seed):
             put(body + 0x6c, 0x9999, 0x9999)
             bodies.append(body)
         data, first = alloc(32), rng.randint(5, 60)
+        if petrol: first = 0
         for tick in range(1, 700):
             game.step()
-            if tick == first or rng.random() < 0.005:
+            if petrol and tick == 1:
+                bodies.append(game.launch('petrol', thrown, [cdecl_free_mul(d, power) * 24 for d in direction(angle)], 30, 3000))
+            if tick == first or rng.random() < (0.002 if petrol else 0.005):
                 size, at = rng.choice((25, 50)), [get(bodies[0] + 0x84 + 4 * k) + rng.randint(-20, 20) * 65536 for k in range(2)]
                 if tick != first: at = place()
                 call(0x492ff0, scape, size, at[0] >> 16, at[1] >> 16)
@@ -634,6 +646,9 @@ def flames(count, seed):
             call(0x447c50, fires, 0, 3, 0, 0)
             call(0x4383e0, fires)
             game.after()
+            if petrol and rng.random() < 0.01:
+                call(0x447c50, fires, 0, 0x19, 0, 0)
+                print('dwindle', tick)
             if tick % 20 == 0:
                 number, at = get(fires + 0x14, 2)
                 hash = 0
@@ -778,6 +793,7 @@ def animals(count, seed):
 if sys.argv[1] == 'animals': animals(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'gas': gas(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'flames': flames(int(sys.argv[2]), int(sys.argv[3]))
+elif sys.argv[1] == 'petrol': flames(int(sys.argv[2]), int(sys.argv[3]), True)
 elif sys.argv[1] == 'mines': mines(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'ropes': ropes(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'bullets': bullets(int(sys.argv[2]), int(sys.argv[3]))

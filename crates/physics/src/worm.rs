@@ -1273,7 +1273,7 @@ impl World {
         let ahead = weapon.row().ahead;
         let start = [at[0] + direction[0] * ahead, at[1] + direction[1] * ahead];
         let missile = thrown(weapon, start, direction, worm.power, worm.fuse, worm.bounce, Some(worm.team));
-        self.launch(missile);
+        self.launch(missile, Some(self.bodies[i].id));
     }
 
     /// 0x421f20 with row +0x2c = 2.
@@ -1298,7 +1298,7 @@ impl World {
                 {
                     animal.by = Some(id);
                 }
-                self.launch(laid);
+                self.launch(laid, Some(id));
             }
         }
     }

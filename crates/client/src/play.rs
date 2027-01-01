@@ -88,6 +88,7 @@ const SUNK_MORTAR: usize = 31;
 const SUNK_CLUSTER_BOMB: usize = 32;
 const SUNK_CLUSTER: usize = 33;
 const SUNK_BANANA: usize = 50;
+const SUNK_PETROL_BOMB: usize = 51;
 const SUNK_DYNAMITE: usize = 62;
 const SUNK_SHEEP: usize = 36;
 const SUNK_SKUNK: usize = 43;
@@ -135,9 +136,9 @@ const MISSILE_Z: f32 = 1.95;
 /// Dots at full power.
 const DOTS: i32 = 16;
 /// Ids of three sprites: level, uphill, downhill. 0x416090.
-const LEANING: [u32; 63] = [
-    0x94, 0xbe, 0x139, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x148, 0x14b, 0x1b7, 0x1c0, 0x1f4, 0x1f7, 0x200,
-    0x203, 0x20d, 0x219, 0x22b, 0x22e, 0x231, 0x23a, 0x23d, 0x240, 0x243, 0x246, 0x249, 0x24c, 0x24f, 0x252, 0x25b,
+const LEANING: [u32; 65] = [
+    0x94, 0xbe, 0x139, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x148, 0x14b, 0x14e, 0x1b7, 0x1c0, 0x1f4, 0x1f7, 0x200,
+    0x203, 0x20d, 0x219, 0x22b, 0x22e, 0x231, 0x23a, 0x23d, 0x240, 0x243, 0x246, 0x249, 0x24c, 0x24f, 0x252, 0x255, 0x25b,
     0x1ee, 0x1f1, 0x225, 0x228, 0x15a, 0x190, 0x123, 0x127, 0x154, 0x176, 0x179, 0x17c, 0x183, 0x186, 0x189, 0x18d, 0x199,
     0x19c, 0x19f, 0x1a2, 0x1a5, 0x1ba, 0x1bd, 0x213, 0x216, 0x9a, 0x13c, 0x172,
 ];
@@ -584,7 +585,7 @@ pub fn focus(game: &Game) -> Option<Vec2> {
     let first = bodies.iter().find(dying).or(active.filter(|b| b.moving()));
     // Kind 7, before mines and drums. 0x43f8c0.
     if first.is_none()
-        && let Some(at) = middle(&mut game.world.flames().iter().map(|f| f.at))
+        && let Some(at) = middle(&mut game.world.flames().iter().filter(|f| !f.lasts()).map(|f| f.at))
     {
         return Some(at);
     }
@@ -757,6 +758,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         (0x40, SUNK_MORTAR),
         (0x41, SUNK_CLUSTER_BOMB),
         (0x42, SUNK_CLUSTER),
+        (0x43, SUNK_PETROL_BOMB),
         (0x59, SUNK_DYNAMITE),
         (0xa4, SUNK_SHEEP),
         (0xb8, SUNK_SKUNK),
@@ -1849,6 +1851,32 @@ mod tests {
         assert_eq!((most, missiles(app)), (5, 0));
     }
 
+    /// Thrown from the sky: seen as it flies, its flames where it lands. By F10.
+    #[test]
+    fn needs_game_a_petrol_bomb_burns() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        selected_when_begun(app);
+        key(app, window, KeyCode::F10);
+        updates(app, 25);
+        assert_eq!(selected(app).worm().unwrap().weapon, Weapon::PetrolBomb);
+        throw(app, Weapon::PetrolBomb, 3000, 0);
+        let mut flew = false;
+        for _ in 0..600 {
+            app.update();
+            assert_synced(app);
+            let missile = physics(app).bodies().iter().find(|b| matches!(b.kind, Kind::Missile(_))).map(|b| b.id);
+            let mut looks = app.world_mut().query::<(&Looks, &Sprite)>();
+            flew |= looks.iter(app.world()).any(|(l, s)| Some(l.body) == missile && s.custom_size.is_none_or(|s| s.x > 1.0));
+            if physics(app).flames().len() > 10 {
+                break;
+            }
+        }
+        assert!(flew && missiles(app) == 0 && physics(app).flames().len() > 10);
+        let mut fires = app.world_mut().query_filtered::<&Visibility, With<fire::Fire>>();
+        assert!(fires.iter(app.world()).filter(|v| **v != Visibility::Hidden).count() > 5);
+    }
+
     /// F3's row; an uzi's casings fall and go.
     #[test]
     fn needs_game_guns_are_shown() {
@@ -2327,7 +2355,7 @@ mod tests {
         click(app, MouseButton::Right);
         assert_eq!((panel(app), hidden(app)), ((true, Some(Weapon::Bazooka)), false));
         let weapons = app.world().resource::<Panel>().weapons();
-        assert_eq!(weapons.iter().map(Vec::len).collect::<Vec<_>>(), [2, 4, 4, 4, 3, 3, 1, 1]);
+        assert_eq!(weapons.iter().map(Vec::len).collect::<Vec<_>>(), [2, 4, 4, 4, 3, 3, 1, 2]);
 
         // One cell with each press, not past the last row.
         for (code, weapon) in [
@@ -2355,7 +2383,7 @@ mod tests {
             app.update();
         };
         move_by(app, -1000.0, 1000.0);
-        assert_eq!(panel(app).1, Some(Weapon::Skunk));
+        assert_eq!(panel(app).1, Some(Weapon::PetrolBomb));
         move_by(app, 0.0, -1000.0);
         // Two physical px to one of the panel's.
         move_by(app, 2.0 * 70.0, 0.0);
@@ -2386,7 +2414,7 @@ mod tests {
     /// Sheep and skunk with the keys: laid, seen in several frames, gone with the next press; the skunk's second one is another.
     #[test]
     fn needs_game_animals_are_let_go() {
-        for (code, presses, weapon, bursts) in [(KeyCode::F5, 3, Weapon::Sheep, 1), (KeyCode::F10, 1, Weapon::Skunk, 2)] {
+        for (code, presses, weapon, bursts) in [(KeyCode::F5, 3, Weapon::Sheep, 1), (KeyCode::F10, 2, Weapon::Skunk, 2)] {
             let Some((mut app, window)) = app() else { return };
             let app = &mut app;
             selected_when_begun(app);

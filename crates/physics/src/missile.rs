@@ -95,16 +95,17 @@ impl World {
         }
         let direction = [sin(throw.angle), -cos(throw.angle)];
         let Throw { weapon, at, power, fuse, bounce, .. } = *throw;
-        self.launch(thrown(weapon, at, direction, power, fuse, bounce, None));
+        self.launch(thrown(weapon, at, direction, power, fuse, bounce, None), None);
     }
 
-    pub(crate) fn launch(&mut self, body: Body) {
+    /// `by`: its thrower, which does not set it off here; after that it does not while they overlap. 0x420120.
+    pub(crate) fn launch(&mut self, body: Body, by: Option<u32>) {
         let Kind::Missile(missile) = &body.kind else { return };
-        // What sets it off, and land. (`Row::ahead` keeps it clear of its thrower.)
+        // What sets it off, and land.
         let shape = &self.shapes[body.shape];
         let triggers = missile.shell().triggers;
         let hit = |b: &Body| {
-            !b.gone && triggers & 1 << b.layer != 0 && shape.touches(body.at, &self.shapes[b.shape], b.at)
+            !b.gone && Some(b.id) != by && triggers & 1 << b.layer != 0 && shape.touches(body.at, &self.shapes[b.shape], b.at)
         };
         if self.land.touches(&shape.mask, shape.origin, body.at) || self.bodies.iter().any(hit) {
             self.marked = None;
@@ -174,6 +175,10 @@ impl World {
         {
             self.scatter(at, speed, missile, clusters);
         }
+        // 0x411ac0.
+        if let Some(fuel) = shell.fire {
+            self.light(at, [0, 4 * ONE], 0, fuel);
+        }
     }
 
     /// 0x4139d0.
@@ -204,7 +209,7 @@ impl World {
                 }
                 None => flying(missile, start, direction.map(|d| mul(d, speed) * SPEED)),
             };
-            self.launch(cluster);
+            self.launch(cluster, None);
         }
     }
 }

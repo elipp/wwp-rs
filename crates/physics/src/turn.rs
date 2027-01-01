@@ -748,6 +748,8 @@ impl Game {
     }
 
     fn between_turns(&mut self) {
+        // Each time it gets here: twice a turn, as poison is due in each, once more if water is.
+        self.world.dwindle();
         if std::mem::take(&mut self.poison_due) {
             self.world.worms_mut().for_each(|(_, w)| w.suffer());
             return;

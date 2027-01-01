@@ -467,6 +467,7 @@ fn choosing_raises_the_weapon_of_one_that_stands() {
         (Weapon::Bazooka, 0x1c0, 0x219),
         (Weapon::ClusterBomb, 0x148, 0x24f),
         (Weapon::BananaBomb, 0x14b, 0x252),
+        (Weapon::PetrolBomb, 0x14e, 0x255),
         (Weapon::Mortar, 0x1c0, 0x219),
         (Weapon::Shotgun, 0x1f7, 0x22b),
         (Weapon::Handgun, 0x200, 0x23a),

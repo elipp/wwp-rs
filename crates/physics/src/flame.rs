@@ -1,5 +1,5 @@
 //! `Task_Fire` (0x448400, update 0x4488e0): flames that the wind blows about, that burn into the land and spread. The oil
-//! drum's; also of the petrol bomb, the napalm strike, the flamethrower, which are to call `light`. No bodies: a pixel.
+//! drum's and the petrol bomb's; also of the napalm strike, the flamethrower, which are to call `light`. No bodies: a pixel.
 //! Offsets are the original's.
 
 use crate::fixed::{ONE, div, mul, normalize};
@@ -25,6 +25,8 @@ pub(crate) struct Fuel {
     pub every: i32,
     /// How often: its children once less. +0xa4.
     pub spreads: i32,
+    /// Does not fade by itself nor burn land; over turns (`dwindle`) and by burning bodies it does. +0xa8.
+    pub lasts: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +65,13 @@ pub struct Flame {
     /// Until the round is over. +0x74.
     harms: bool,
     pub(crate) gone: bool,
+}
+
+impl Flame {
+    /// Burns on over turns: the view does not go there.
+    pub fn lasts(&self) -> bool {
+        self.fuel.lasts
+    }
 }
 
 impl World {
@@ -114,6 +123,11 @@ impl World {
         self.flames.iter_mut().for_each(|f| f.harms = false);
     }
 
+    /// Message 0x19.
+    pub(crate) fn dwindle(&mut self) {
+        self.flames.iter_mut().filter(|f| f.fuel.lasts).for_each(|f| f.power -= 0x1999);
+    }
+
     /// An explosion blows them away and up again. 0x448300.
     pub(crate) fn fan(&mut self, at: [i32; 2], size: i32) {
         let radius = (4 * size + 4) * ONE;
@@ -146,7 +160,10 @@ impl World {
     }
 
     fn update_flame(&mut self, i: usize) {
-        self.stir();
+        let Fuel { lasts, spreads, .. } = self.flames[i].fuel;
+        if !lasts || spreads > 0 {
+            self.stir();
+        }
         let moved = self.drift(i);
         let (tick, water) = (self.ticks(), self.water);
         let flame = &mut self.flames[i];
@@ -172,7 +189,7 @@ impl World {
             }
         }
         let flame = &mut self.flames[i];
-        if !moved {
+        if !moved && !lasts {
             flame.power -= flame.fade;
         }
         if flame.power < 1 {
@@ -189,7 +206,9 @@ impl World {
         let shake = [(); 2].map(|_| (self.random() & 0xffff) as i32 * 3 - 0x18000);
         let flame = &mut self.flames[i];
         flame.shake = shake;
-        let burns = if flame.landed && flame.flying {
+        let burns = if lasts {
+            false
+        } else if flame.landed && flame.flying {
             flame.flying = false;
             true
         } else {
@@ -221,6 +240,7 @@ impl World {
         if speed == [0, 0] && solid(self, at, 1) {
             return false;
         }
+        self.stir();
         for (v, push) in speed.iter_mut().zip([self.wind, 2 * self.gravity]) {
             *v += push;
         }
@@ -265,6 +285,11 @@ impl World {
         self.strike_one(j, Hit::Shotgun, 1, [0, 1].map(|k| speed[k] / 8 + way[k]));
         self.flames[i].pause = (self.random() & 0x7f) as i32 + 100;
         self.events.push(Event::Smoke { at, puff: Puff::Hit, count: 1 });
+        let flame = &mut self.flames[i];
+        if flame.fuel.lasts {
+            flame.power -= 30 * flame.fade;
+            self.stir();
+        }
     }
 
     /// Of 0x4488e0.
@@ -301,6 +326,8 @@ mod tests {
     use super::*;
     use crate::body::{Body, Kind, layer};
     use crate::shape::{self, Shape};
+    use crate::missile::Throw;
+    use crate::weapon::Weapon;
     use crate::world::Input;
 
     fn world([width, height]: [usize; 2], rects: &[i64], water: i32, seed: u32) -> World {
@@ -325,10 +352,18 @@ mod tests {
     /// file of it.
     #[test]
     fn reference_flames() {
-        let text = match std::env::var_os("FLAMES") {
-            Some(path) => std::fs::read_to_string(path).unwrap(),
-            None => include_str!("../tests/data/flames.txt").into(),
-        };
+        burn("FLAMES", include_str!("../tests/data/flames.txt"));
+    }
+
+    /// Petrol bombs, with what a turn does to their flames. `oracle.py petrol`, `PETROL`.
+    #[test]
+    fn reference_petrol() {
+        burn("PETROL", include_str!("../tests/data/petrol.txt"));
+    }
+
+    fn burn(other: &str, text: &str) {
+        let other = std::env::var_os(other).map(|path| std::fs::read_to_string(path).unwrap());
+        let text = other.as_deref().unwrap_or(text);
         let (mut size, mut rects, mut count) = ([0; 2], Vec::new(), 0);
         let (mut running, mut tick) = (None::<(World, &str)>, 1);
         let mut inputs = Vec::new();
@@ -338,11 +373,19 @@ mod tests {
             match what {
                 "size" => size = [n[0] as usize, n[1] as usize],
                 "land" => rects = n,
-                "case" => {
+                "case" | "petrol" => {
                     let mut new = world(size, &rects, n[0] as i32, n[2] as u32);
                     new.wind = n[1] as i32;
-                    for (k, at) in n[4..].chunks_exact(2).map(|a| [a[0] as i32, a[1] as i32]).enumerate() {
-                        if k < n[3] as usize {
+                    let (rest, drums) = if what == "petrol" {
+                        let [x, y, angle, power] = [3, 4, 5, 6].map(|k| n[k] as i32);
+                        inputs = vec![Input::Throw(Throw { weapon: Weapon::PetrolBomb, at: [x, y], angle, power, fuse: 3000, bounce: 30 })];
+                        (&n[7..], 0)
+                    } else {
+                        inputs.clear();
+                        (&n[4..], n[3] as usize)
+                    };
+                    for (k, at) in rest.chunks_exact(2).map(|a| [a[0] as i32, a[1] as i32]).enumerate() {
+                        if k < drums {
                             new.spawn_drum(at);
                         } else {
                             let other = Body::new(layer::BUSY_WORM, shape::MISSILE);
@@ -350,13 +393,16 @@ mod tests {
                         }
                     }
                     (running, tick) = (Some((new, line)), 1);
-                    inputs.clear();
                 }
                 _ => {
                     let (world, case) = running.as_mut().unwrap();
-                    while tick < n[0] + (what == "at") as i64 {
+                    while tick < n[0] + (what == "at" || what == "dwindle") as i64 {
                         world.tick(&std::mem::take(&mut inputs));
                         tick += 1;
+                    }
+                    if what == "dwindle" {
+                        world.dwindle();
+                        continue;
                     }
                     if what == "blast" {
                         inputs.push(Input::Explode { at: [n[2] as i32, n[3] as i32], size: n[1] as i32 });

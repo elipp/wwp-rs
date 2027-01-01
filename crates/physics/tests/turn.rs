@@ -963,6 +963,43 @@ fn a_skunk_poisons() {
     assert!(animal(&game).is_none());
 }
 
+/// Does not go off in the hand, but where it lands; the turn does not wait for its fire, which burns on, less each turn, and out.
+#[test]
+fn a_petrol_bomb_burns_for_turns() {
+    let mut game = game_at(Scheme { turn: 3, ..quick() }, 0, &[&[600], &[1700]]);
+    let id = begin(&mut game);
+    act(&mut game, Act::Choose(Weapon::PetrolBomb));
+    until(&mut game, 30, |g| worm(g, id).anim.id == 0x255);
+    for _ in 0..25 {
+        act(&mut game, Act::Up);
+    }
+    act(&mut game, Act::Fire);
+    for _ in 0..35 {
+        game.tick(&[]);
+    }
+    act(&mut game, Act::Release);
+    until(&mut game, 20, |g| g.world.bodies().iter().any(|b| matches!(b.kind, Kind::Missile(_))));
+    assert!(game.world.flames().is_empty());
+    until(&mut game, 200, |g| !g.world.flames().is_empty());
+    assert!((game.world.flames()[0].at[0] - 600 * ONE).abs() > 100 * ONE);
+    let power = |g: &Game| g.world.flames().iter().map(|f| f.power).max().unwrap_or(0);
+    until(&mut game, 600, |g| g.active().is_none());
+    assert!(game.world.flames().len() > 20);
+    let mut last = power(&game);
+    for turn in 0.. {
+        begin(&mut game);
+        let now = power(&game);
+        if now <= 0 {
+            assert!(turn > 2, "{turn}");
+            break;
+        }
+        assert!(now < last, "{turn}: {now}, {last}");
+        last = now;
+        until(&mut game, 1000, |g| g.active().is_none());
+    }
+    assert_eq!(worm(&game, id).health, HEALTH);
+}
+
 /// Arms in 4 s, then goes off 3 s after a worm came near; the next turn does not wait for that.
 #[test]
 fn a_mine_waits_for_a_worm() {
