@@ -30,7 +30,7 @@ use crate::setup::{Color, MAX_TEAMS};
 use crate::ui::{Face, Fonts, Labels, WHITE};
 use crate::weapon_box::{self, Grow, ease};
 use crate::weapon_panel::{self, Panel};
-use crate::{fire, hud, rope, ui, view, water};
+use crate::{drift, fire, hud, rope, ui, view, water};
 
 /// Indices in `mainspr.bnk`: the engine's ids less 2.
 const TRAIL: usize = 0x8c;
@@ -49,6 +49,9 @@ const SPARKS: [usize; 4] = [0x84, 0x83, 0x82, 0x81];
 const MOST_SMOKE: usize = 48;
 /// By heat.
 const DRUMS: usize = 0x77;
+/// Small to big; 0x4404d0.
+const CLOUDS: [usize; 3] = [0x272, 0x273, 0x274];
+const DOOM: usize = 0x73;
 /// Dark, and blinking.
 const MINES: [usize; 2] = [0x32, 0x2b];
 /// Where bullets hit: the shotgun's, the others'.
@@ -197,8 +200,13 @@ impl Reel {
 
     /// Of one image for all: what is drawn in numbers. Who shows these sets the sprite's `rect`, too.
     fn sheet(bank: &Bank, indices: &[usize], images: &mut Assets<Image>) -> Vec<Self> {
+        let cels: Vec<_> = indices.iter().map(|&i| bank.cels(i).unwrap_or_default()).collect();
+        let reels: Vec<_> = indices.iter().zip(&cels).map(|(&i, cels)| (bank.anims[i], &cels[..])).collect();
+        Self::pack(&bank.palette, &reels, images)
+    }
+
+    pub fn pack(palette: &Palette, reels: &[(Anim, &[Cel])], images: &mut Assets<Image>) -> Vec<Self> {
         const WIDTH: usize = 512;
-        let reels: Vec<Vec<Cel>> = indices.iter().map(|&i| bank.cels(i).unwrap_or_default()).collect();
         // Rows, 1 px apart.
         let (mut x, mut y, mut row) = (0, 0, 0);
         let mut place = |cel: &Cel| {
@@ -210,18 +218,17 @@ impl Reel {
             (x, row) = (x + width + 1, row.max(height));
             at
         };
-        let places: Vec<Vec<_>> = reels.iter().map(|cels| cels.iter().map(&mut place).collect()).collect();
+        let places: Vec<Vec<_>> = reels.iter().map(|(_, cels)| cels.iter().map(&mut place).collect()).collect();
         let height = (y + row).max(1);
         let mut data = vec![0; WIDTH * height * 4];
-        for (cel, &(x, y)) in reels.iter().flatten().zip(places.iter().flatten()) {
+        for (cel, &(x, y)) in reels.iter().flat_map(|(_, cels)| *cels).zip(places.iter().flatten()) {
             let bytes = cel.pixels.width.max(1) * 4;
-            for (n, line) in cel.pixels.rgba(&bank.palette).chunks_exact(bytes).enumerate() {
+            for (n, line) in cel.pixels.rgba(palette).chunks_exact(bytes).enumerate() {
                 data[((y + n) * WIDTH + x) * 4..][..bytes].copy_from_slice(line);
             }
         }
         let image = images.add(view::rgba(WIDTH, height, data));
-        let reel = |((&index, cels), places): ((&usize, &Vec<Cel>), &Vec<(usize, usize)>)| {
-            let anim = bank.anims[index];
+        let reel = |(&(anim, cels), places): (&(Anim, &[Cel]), &Vec<(usize, usize)>)| {
             let center = Vec2::new((anim.width / 2) as f32, (anim.height / 2) as f32);
             let frame = |(cel, &(x, y)): (&Cel, &(usize, usize))| {
                 let size = Vec2::new(cel.pixels.width as f32, cel.pixels.height as f32);
@@ -236,7 +243,7 @@ impl Reel {
             };
             Self { anim, frames: cels.iter().zip(places).map(frame).collect() }
         };
-        indices.iter().zip(&reels).zip(&places).map(reel).collect()
+        reels.iter().zip(&places).map(reel).collect()
     }
 
     pub fn at(&self, phase: i32) -> Option<&Frame> {
@@ -275,6 +282,10 @@ pub struct Art {
     sight: Vec<Reel>,
     arrow: Vec<Reel>,
     power: Reel,
+    /// As `CLOUDS`.
+    pub clouds: Vec<Reel>,
+    /// What debris turns into in sudden death: skulls.
+    pub doom: Reel,
     /// The ninja rope's, in flight.
     pub hook: Reel,
     /// And holding.
@@ -297,6 +308,8 @@ pub struct Arm {
 pub struct Play {
     inputs: Vec<Input>,
     events: Vec<Event>,
+    /// Where the last tick's begin.
+    fresh: usize,
     /// Id, position and angle of the bodies before the last tick.
     before: Vec<(u32, [i32; 2], i32)>,
     /// Of the flames, ids ascend.
@@ -333,6 +346,15 @@ impl Tags {
 impl Play {
     pub fn grown(&self, worm: u32) -> Option<&Grow> {
         self.gauges.get(&worm).map(|g| &g.grow)
+    }
+
+    /// Place and size of the last tick's explosions; before `happen` takes them.
+    pub fn blasts(&self) -> impl Iterator<Item = ([i32; 2], i32)> {
+        self.events[self.fresh..].iter().filter_map(|event| match *event {
+            Event::Explosion { at, size, .. } => Some((at, size)),
+            Event::Shot { impact: Some(Impact { at, size, .. }), .. } => Some((at, size)),
+            _ => None,
+        })
     }
 
     /// World; the original does not draw between ticks. And its angle.
@@ -647,7 +669,7 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
         let files = files.lock().unwrap().take().expect("the plugin is built once");
         let Files { shapes, main, water, fonts, hud, waves, icons, panel } = files;
         let files = Banks { shapes, main, water };
-        app.add_plugins((ui::plugin(fonts), hud::plugin(hud), water::plugin(waves), fire::plugin, rope::plugin, weapon_box::plugin(icons), weapon_panel::plugin(panel)));
+        app.add_plugins((ui::plugin(fonts), hud::plugin(hud), water::plugin(waves), drift::plugin, fire::plugin, rope::plugin, weapon_box::plugin(icons), weapon_panel::plugin(panel)));
         app.insert_resource(Time::<Fixed>::from_hz(50.0))
             .insert_resource(Arm { weapon: Weapon::Bazooka, fuse: 3, bounce: 30 })
             .init_resource::<Dice>()
@@ -668,7 +690,7 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
                     .run_if(resource_exists::<Shown>),
             )
             // `effects` is the only one to despawn `Effect`s; `trail` spawns them before it, `happen` in `Update`.
-            .add_systems(FixedUpdate, ((tick, trail, weapon_panel::tick).chain().run_if(resource_exists::<Shown>), effects).chain());
+            .add_systems(FixedUpdate, ((tick, drift::tick, trail, weapon_panel::tick).chain().run_if(resource_exists::<Shown>), effects).chain());
         // `happen` and `sync` are in `land_view`'s chain.
     }
 }
@@ -720,6 +742,8 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     let (sight, arrow) = (reels(&files.main, SIGHT, MAX_TEAMS), reels(&files.main, ARROW, MAX_TEAMS));
     let graves = [reels(&files.main, GRAVE, GRAVES), reels(&files.water, SUNK_GRAVE, GRAVES)];
     let power = Reel::new(&files.main, POWER, images);
+    let clouds = Reel::sheet(&files.main, &CLOUDS, images);
+    let doom = Reel::sheet(&files.main, &[DOOM], images).remove(0);
     let [hook, anchor] = HOOKS.map(|i| Reel::new(&files.main, i, images));
     Art {
         shapes: files.shapes.clone(),
@@ -743,6 +767,8 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         sight,
         arrow,
         power,
+        clouds,
+        doom,
         hook,
         anchor,
         graves,
@@ -893,6 +919,7 @@ fn tick(mut arm: ResMut<Arm>, mut shown: ResMut<Shown>, mut play: ResMut<Play>, 
     play.flames.extend(shown.game.world.flames().iter().map(|f| (f.id, f.at)));
     let events = shown.game.tick(&play.inputs);
     play.inputs.clear();
+    play.fresh = play.events.len();
     play.events.extend(events);
     wind.follow(shown.game.world.wind);
     let id = shown.game.active().map(|a| a.worm);

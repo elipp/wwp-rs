@@ -22,7 +22,7 @@ use crate::play::{self, Art, Play};
 use crate::setup::{Color, Setup, Team};
 use crate::view::{self, rgba};
 use crate::weapon_panel::Panel;
-use crate::{fire, hud, rope, ui, water, weapon_box, weapon_panel};
+use crate::{drift, fire, hud, rope, ui, water, weapon_box, weapon_panel};
 
 const TILE: i32 = 128;
 const MAX_ZOOM: f32 = 16.0;
@@ -142,7 +142,7 @@ pub fn plugin(maps: Maps) -> impl Fn(&mut App) + Send + Sync + 'static {
                     choose,
                     show.run_if(resource_changed::<Maps>),
                     look,
-                    (play::happen, upload, play::sync, fire::draw, rope::draw, weapon_box::draw, play::point, water::flow, hud::clocks, hud::teams, hud::gauge, hud::line, weapon_panel::draw, ui::text, ui::place).run_if(resource_exists::<Shown>).chain(),
+                    (play::happen, upload, play::sync, drift::draw, fire::draw, rope::draw, weapon_box::draw, play::point, water::flow, hud::clocks, hud::teams, hud::gauge, hud::line, weapon_panel::draw, ui::text, ui::place).run_if(resource_exists::<Shown>).chain(),
                     title,
                 )
                     .chain(),
@@ -238,6 +238,7 @@ fn show(
     if maps.borders {
         world.top = 2;
     }
+    commands.insert_resource(drift::Drift::new(&world, maps.borders, &theme.debris, &mut images));
     let teams = setup.playing();
     let game = play::game(world, &art.shapes, teams.len(), setup.worms, setup.scheme.clone());
     commands.insert_resource(Shown { game, teams, tiles, dirty: vec![map] });

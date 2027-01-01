@@ -109,6 +109,10 @@ pub struct Wind {
 }
 
 impl Wind {
+    pub fn shown(&self) -> i32 {
+        self.shown
+    }
+
     pub fn follow(&mut self, wind: i32) {
         let way = wind - self.shown;
         self.shown += way.clamp(-WIND_STEP, WIND_STEP);

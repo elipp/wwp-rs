@@ -17,6 +17,8 @@ pub struct Theme {
     /// Sky, 8 wide.
     pub gradient: Img,
     pub back: Sprite,
+    /// What the wind blows about: leaves, snow. 60x60, loops.
+    pub debris: Sprite,
 }
 
 impl Theme {
@@ -36,6 +38,7 @@ impl Theme {
             rim: grass.palette.rgba(grass.pixels.data[128]),
             gradient: img::parse(level.get("gradient.img")?)?,
             back: sprite::parse(level.get("back.spr")?)?,
+            debris: sprite::parse(level.get("debris.spr")?)?,
         })
     }
 }

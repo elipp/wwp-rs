@@ -103,6 +103,7 @@ fn needs_game_every_theme_loads() {
             assert_eq!(theme.rim[3], 255, "{}", path.display());
             assert_eq!(theme.gradient.pixels.width, 8);
             assert_eq!((theme.back.anim.width, theme.back.anim.height, theme.back.cels.len()), (640, 160, 1));
+            assert_eq!((theme.debris.anim.width, theme.debris.anim.height, theme.debris.cels.len()), (60, 60, 128));
             count += 1;
         }
         assert_eq!(count, 31);

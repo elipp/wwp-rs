@@ -2,6 +2,7 @@
 
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
+mod drift;
 mod fire;
 mod hud;
 mod land_view;
