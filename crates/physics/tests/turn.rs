@@ -487,7 +487,7 @@ fn soak() {
             if roll % 1000 == 999 {
                 let at = [(dice % 1920) as i32 * ONE, 100 * ONE];
                 let weapon = Weapon::ALL[(roll / 1000 % 2) as usize];
-                inputs.push(Input::Throw(Throw { weapon, at, angle: 0, power: 0, fuse: 3000, bounce: 60 }));
+                inputs.push(Input::Throw(Throw { weapon, at, angle: 0, power: 0, fuse: 3000, bounce: 60, target: [0; 2] }));
             }
             game.tick(&inputs);
             ticks += 1;
@@ -1435,5 +1435,41 @@ fn a_nuclear_strike_poisons_all() {
         begin(&mut game);
         assert_eq!([1, 2].map(|id| worm(&game, id).health), [HEALTH - 5 * n; 2]);
         until(&mut game, 200, |g| g.active().is_none());
+    }
+}
+
+/// Asks for a target first and flies there; another weapon is asked for none, and the next turn starts without it.
+#[test]
+fn homing_missiles_go_where_told() {
+    for (weapon, size) in [(Weapon::HomingMissile, 50), (Weapon::HomingPigeon, 75)] {
+        let mut game = game(&[&[600], &[1500]]);
+        let id = begin(&mut game);
+        assert!(game.targeting().is_none());
+        act(&mut game, Act::Choose(weapon));
+        assert_eq!(game.targeting(), game.active());
+        act(&mut game, Act::Choose(Weapon::Grenade));
+        assert!(game.targeting().is_none());
+        act(&mut game, Act::Choose(weapon));
+        let target = [900 * ONE, 600 * ONE];
+        act(&mut game, Act::Target(target));
+        assert_eq!((game.targeting(), game.target()), (None, Some((0, target))));
+        for _ in 0..40 {
+            act(&mut game, Act::Up);
+        }
+        act(&mut game, Act::Fire);
+        for _ in 0..25 {
+            game.tick(&[]);
+        }
+        act(&mut game, Act::Release);
+        let mut events = Vec::new();
+        for _ in 0..400 {
+            events.extend(game.tick(&[]));
+        }
+        let [Event::Explosion { at, size: s, .. }] = events[..] else { panic!("{events:?}") };
+        assert!(s == size && (at[0] - target[0]).abs() < 30 * ONE, "{weapon:?} {at:?}");
+        assert!(game.target().is_none());
+        // Its next turn.
+        until(&mut game, 9000, |g| g.active().is_some_and(|a| a.worm == id));
+        assert!(game.targeting().is_none() && worm(&game, id).weapon == Weapon::Bazooka);
     }
 }

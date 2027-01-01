@@ -46,6 +46,8 @@ fn weapon(name: &str) -> Weapon {
         "dynamite" => Weapon::Dynamite,
         "sheep" => Weapon::Sheep,
         "skunk" => Weapon::Skunk,
+        "homing" => Weapon::HomingMissile,
+        "pigeon" => Weapon::HomingPigeon,
         _ => panic!("{name}"),
     }
 }
@@ -123,9 +125,20 @@ fn animals() {
     }
 }
 
+/// Homing missiles and pigeons to a target, around land, into water. `SEEKERS`: another file.
+#[test]
+fn seekers() {
+    match std::env::var_os("SEEKERS") {
+        Some(path) => fly(&std::fs::read_to_string(path).unwrap()),
+        None => fly(include_str!("data/seekers.txt")),
+    }
+}
+
 fn fly(text: &str) {
     let (mut size, mut rects) = ([0; 2], Vec::new());
     let (mut flight, mut tick, mut count) = ("", 0, 0);
+    // Of the next flight.
+    let mut target = [0; 2];
     let mut flying: Option<World> = None;
     // Of the last tick, those not compared yet.
     let mut events = Vec::new();
@@ -135,6 +148,7 @@ fn fly(text: &str) {
         match what {
             "size" => size = numbers(words).try_into().map(|s: [i64; 2]| s.map(|s| s as usize)).unwrap(),
             "land" => rects = numbers(words),
+            "target" => target = numbers(words).try_into().map(|t: [i64; 2]| t.map(|t| t as i32)).unwrap(),
             "flight" => {
                 assert!(flying.is_none());
                 let weapon = weapon(words.next().unwrap());
@@ -143,7 +157,7 @@ fn fly(text: &str) {
                     [x, y, angle, power, fuse, bounce, wind, water].map(|n| n as i32);
                 let mut new = world(size, &rects, water, seed as u32);
                 new.wind = wind;
-                let throw = Throw { weapon, at: [x, y], angle, power, fuse, bounce };
+                let throw = Throw { weapon, at: [x, y], angle, power, fuse, bounce, target };
                 events = new.tick(&[Input::Throw(throw)]);
                 events.reverse();
                 (flight, tick) = (line, 1);

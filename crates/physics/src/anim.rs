@@ -26,7 +26,7 @@ const fn info(id: u32, speed: i32, frames: i32, flags: u16) -> Info {
 }
 
 /// The worms'; the last one in `water.bnk`, the others in `mainspr.bnk`. Checked by `needs_game_animations`.
-pub const INFOS: [Info; 83] = [
+pub const INFOS: [Info; 85] = [
     info(0x94, 0, 15, 1),
     info(0x97, 0, 15, 1),
     info(0x9a, 0, 13, 0),
@@ -78,6 +78,7 @@ pub const INFOS: [Info; 83] = [
     info(0x1ba, 25, 10, 0),
     info(0x1bd, 25, 10, 0),
     info(0x1c0, 25, 7, 0),
+    info(0x1c6, 25, 7, 0),
     info(0x1ee, 25, 10, 0),
     info(0x1f1, 25, 10, 0),
     info(0x1f4, 25, 10, 0),
@@ -93,6 +94,7 @@ pub const INFOS: [Info; 83] = [
     info(0x213, 0, 32, 0),
     info(0x216, 0, 32, 0),
     info(0x219, 0, 32, 0),
+    info(0x21f, 0, 32, 0),
     info(0x225, 0, 32, 0),
     info(0x228, 0, 32, 0),
     info(0x22b, 0, 32, 0),

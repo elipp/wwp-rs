@@ -153,7 +153,9 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
 pub fn name(weapon: Weapon) -> &'static str {
     match weapon {
         Weapon::Bazooka => "Bazooka",
+        Weapon::HomingMissile => "Homing Missile",
         Weapon::Mortar => "Mortar",
+        Weapon::HomingPigeon => "Homing Pigeon",
         Weapon::Grenade => "Grenade",
         Weapon::ClusterBomb => "Cluster Bomb",
         Weapon::BananaBomb => "Banana Bomb",

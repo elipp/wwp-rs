@@ -378,7 +378,7 @@ mod tests {
                     new.wind = n[1] as i32;
                     let (rest, drums) = if what == "petrol" {
                         let [x, y, angle, power] = [3, 4, 5, 6].map(|k| n[k] as i32);
-                        inputs = vec![Input::Throw(Throw { weapon: Weapon::PetrolBomb, at: [x, y], angle, power, fuse: 3000, bounce: 30 })];
+                        inputs = vec![Input::Throw(Throw { weapon: Weapon::PetrolBomb, at: [x, y], angle, power, fuse: 3000, bounce: 30, target: [0; 2] })];
                         (&n[7..], 0)
                     } else {
                         inputs.clear();

@@ -10,6 +10,7 @@ pub mod fixed;
 pub mod flame;
 pub mod gas;
 mod gun;
+pub mod homing;
 pub mod melee;
 pub mod mine;
 pub mod missile;

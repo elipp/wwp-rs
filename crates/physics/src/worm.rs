@@ -5,7 +5,7 @@ use crate::anim::Queue;
 use crate::body::{Body, Kind, Side, WATER, layer};
 use crate::drill::DRILL;
 use crate::fixed::{ONE, cos, div, mul, sin};
-use crate::missile::{SPEED, TICK_MS, thrown};
+use crate::missile::{SPEED, TICK_MS, aimed, thrown};
 use crate::rope::Hook;
 use crate::shape;
 use crate::torch;
@@ -176,6 +176,8 @@ pub enum Act {
     Fuse(i32),
     /// Percent.
     Bounce(i32),
+    /// For a weapon that seeks. 0x33.
+    Target([i32; 2]),
     /// Not in the game: puts it there if there is room.
     Place([i32; 2]),
 }
@@ -233,6 +235,8 @@ pub struct Worm {
     /// ms.
     pub fuse: i32,
     pub bounce: i32,
+    /// Where its weapon is to seek; `None`: not chosen yet. +0x2f4.
+    pub target: Option<[i32; 2]>,
     /// Left, right, up, down. +0x1ec, +0x1f0, +0x1e4, +0x1e8.
     held: [bool; 4],
     /// Of the hits since it last stood. +0x254, +0x258.
@@ -457,6 +461,7 @@ impl World {
             weapon: Weapon::Bazooka,
             fuse: 3000,
             bounce: 30,
+            target: None,
             held: [false; 4],
             worst: [0, 0],
             fall_damage: 0,
@@ -741,7 +746,7 @@ impl World {
     /// Another weapon, silently. 0x44f5d0.
     pub(crate) fn rearm(&mut self, id: u32, weapon: Weapon) {
         if let Some((_, worm)) = self.worms_mut().find(|w| w.0 == id) {
-            worm.weapon = weapon;
+            (worm.weapon, worm.target) = (weapon, None);
         }
     }
 
@@ -889,6 +894,7 @@ impl World {
             Act::Choose(weapon) => {
                 if worm.chooses() && worm.control {
                     worm.weapon = weapon;
+                    worm.target = None;
                     if worm.selected && matches!(state, State::Standing | State::Aiming) {
                         if state == State::Aiming {
                             self.set_state(i, State::Standing);
@@ -899,7 +905,8 @@ impl World {
             }
             Act::Fuse(ms) if worm.sets() => worm.fuse = ms,
             Act::Bounce(percent) if worm.sets() => worm.bounce = percent,
-            Act::Fuse(_) | Act::Bounce(_) => {}
+            Act::Target(at) if worm.sets() => worm.target = Some(at),
+            Act::Fuse(_) | Act::Bounce(_) | Act::Target(_) => {}
             Act::Place(at) => {
                 if state != State::Drowning && self.place(i, at) {
                     self.bodies[i].speed = [0, 0];
@@ -1273,6 +1280,7 @@ impl World {
         let ahead = weapon.row().ahead;
         let start = [at[0] + direction[0] * ahead, at[1] + direction[1] * ahead];
         let missile = thrown(weapon, start, direction, worm.power, worm.fuse, worm.bounce, Some(worm.team));
+        let missile = aimed(missile, worm.target.unwrap_or(at));
         self.launch(missile, Some(self.bodies[i].id));
     }
 

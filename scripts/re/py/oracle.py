@@ -7,6 +7,7 @@
 #   ... oracle.py ropes COUNT SEED > FILE    (for crates/physics/src/rope.rs)
 #   ... oracle.py gas COUNT SEED > FILE      (for crates/physics/src/gas.rs)
 #   ... oracle.py animals COUNT SEED > FILE  (for crates/physics/src/animal.rs)
+#   ... oracle.py seekers COUNT SEED > FILE  (for crates/physics/src/homing.rs)
 # Real: weapons' table 0x461410, aim 0x41e6b0, launch 0x421f20, constructor 0x4133f0, step 0x408750 with masks, the missiles' parent
 # (Task_Filter, 0x447ae0) with update 0x413d10, clusters 0x4139d0, destructor 0x414620, craters 0x492ff0.
 # Faked: malloc, messages (0x438150; explosions are noted and dig), effects, sounds of the worm, the fuse's label, the game's struct.
@@ -21,6 +22,7 @@ WEAPONS = {'bazooka': 1, 'mortar': 3, 'grenade': 6, 'cluster': 7, 'banana': 8, '
 GUNS = {'shotgun': 11, 'handgun': 12, 'uzi': 13, 'minigun': 14}
 ANIMALS = {'sheep': 23, 'skunk': 48}
 PETROL = {'petrol': 47}
+SEEKERS = {'homing': 2, 'pigeon': 4}
 GRAVITY = 0x3d70
 s32 = lambda v: (v & 0xffffffff) - ((v & 0x80000000) << 1)
 
@@ -121,6 +123,8 @@ def table():
     scheme = alloc(0x400)
     mu.mem_write(scheme, b'\1' * 0x400)  # the other weapons': only not 0
     mu.mem_write(scheme, bytes([10, 1, 1, 0, 50, 100, 0, 100]))
+    mu.mem_write(scheme + 0x8, bytes([1, 1, 0, 0, 50, 100, 5, 0, 0xf4, 1, 0xac, 0xd]))
+    mu.mem_write(scheme + 0x24, bytes([1, 1, 0, 0, 75, 100, 25, 0, 0xf9, 1, 0xbc, 0x11]))
     mu.mem_write(scheme + 0x14, bytes([10, 1, 1, 0, 15, 0, 0, 0, 5, 0, 20, 0, 40, 15, 50]))
     mu.mem_write(scheme + 0x30, bytes([10, 1, 1, 0, 50, 100, 10, 0, 0]))
     mu.mem_write(scheme + 0x3a, bytes([10, 3, 1, 0, 20, 0, 0, 0, 0, 0, 5, 0, 30, 0, 45, 20, 50]))
@@ -149,7 +153,7 @@ def bitmap():
     put(image, 0x8152cc)
     return image
 
-row = lambda weapon: 0xa1dd08 + {**WEAPONS, **GUNS, **ANIMALS, **PETROL}[weapon] * 0x1d4
+row = lambda weapon: 0xa1dd08 + {**WEAPONS, **GUNS, **ANIMALS, **PETROL, **SEEKERS}[weapon] * 0x1d4
 
 class Game:
     def __init__(self, rects, water, wind, seed):
@@ -212,9 +216,9 @@ class Game:
         call(0x447d00, self.parent, root, 0x17, 0)
         call(0x447d90, self.parent, 3)
 
-    def launch(self, weapon, at, speed, bounce, fuse):
+    def launch(self, weapon, at, speed, bounce, fuse, target=(0, 0)):
         what = alloc(44)
-        put(what, 0, 0, *at, *speed, 0, 0, 0, bounce, fuse)
+        put(what, 0, 0, *at, *speed, *target, 0, bounce, fuse)
         m = alloc(0x3f4)
         call(0x4133f0, m, self.parent, row(weapon) + 0x38, what)
         return m
@@ -278,8 +282,8 @@ def terrain(rng):
         rects.append((x, y, min(x + rng.randint(1, 80), W), min(y + rng.randint(1, 40), H)))
     return rects
 
-def flight(rng, rects):
-    weapon = rng.choice(list(WEAPONS))
+def flight(rng, rects, weapons=WEAPONS):
+    weapon = rng.choice(list(weapons))
     x = rng.randint(-20 << 16, W + 20 << 16)
     y = rng.randint(-100 << 16, 300 << 16)
     angle = rng.randint(0, 0xffff)
@@ -291,10 +295,16 @@ def flight(rng, rects):
     game = Game(rects, water, wind, seed)
     burst = False
     speed = [cdecl_free_mul(d, power) * 24 for d in direction(angle)]
+    target = (0, 0)
+    if weapons is SEEKERS:
+        put(game.g + 0x20, scape)                 # the land, as the pigeon looks at it
+        put(scape, 0x83726c)
+        target = rng.randint(0, W << 16), rng.randint(-100 << 16, H - 24 << 16)
+        print('target', *target)
     print('flight', weapon, x, y, angle, power, fuse, bounce, wind, water, seed)
     for tick in range(1, 3000):
         blasts.clear()
-        if tick == 1: game.launch(weapon, [x, y], speed, bounce, fuse)
+        if tick == 1: game.launch(weapon, [x, y], speed, bounce, fuse, target)
         else: game.step()
         game.update()
         game.after()
@@ -371,6 +381,31 @@ def bullets(count, seed):
         end = bullet(rng, rects)
         seen[end] = seen.get(end, 0) + 1
     print(seen, file=sys.stderr)
+
+def seekers(count, seed):
+    rng = random.Random(seed)
+    table()
+    landscape()
+    stub(0x43f150, 0x14, lambda *_: 0)
+    stub(0x43f1c0, 4, lambda *_: 0)
+    watch(0x411bc0, 'seeks')
+    watch(0x411cfe, 'x too fast')
+    watch(0x411ce3, 'y too fast')
+    watch(0x411f17, 'land ahead')
+    watch(0x411f28, 'turns on')
+    watch(0x411f6b, 'turns back')
+    watch(0x411e1f, 'land above')
+    watch(0x411e28, 'land below')
+    print('# By scripts/re/py/oracle.py seekers', count, seed, 'from w2.exe\'s own code.')
+    print('size', W, H)
+    seen = {}
+    for n in range(count):
+        if n % 10 == 0:
+            rects = terrain(rng)
+            print('land', *(v for r in rects for v in r))
+        end = flight(rng, rects, SEEKERS)
+        seen[end] = seen.get(end, 0) + 1
+    print(seen, hits, file=sys.stderr)
 
 def main():
     flights, seed = int(sys.argv[1]), int(sys.argv[2])
@@ -790,7 +825,8 @@ def animals(count, seed):
         seen[end] = seen.get(end, 0) + 1
     print(seen, hits, file=sys.stderr)
 
-if sys.argv[1] == 'animals': animals(int(sys.argv[2]), int(sys.argv[3]))
+if sys.argv[1] == 'seekers': seekers(int(sys.argv[2]), int(sys.argv[3]))
+elif sys.argv[1] == 'animals': animals(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'gas': gas(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'flames': flames(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'petrol': flames(int(sys.argv[2]), int(sys.argv[3]), True)

@@ -37,7 +37,7 @@ fn floating(layer: u32, x: i32, y: i32) -> Body {
 }
 
 fn thrown(x: i32, y: i32, fuse: i32) -> Input {
-    Input::Throw(Throw { weapon: Weapon::Grenade, at: at(x, y), angle: 0, power: 0, fuse, bounce: 30 })
+    Input::Throw(Throw { weapon: Weapon::Grenade, at: at(x, y), angle: 0, power: 0, fuse, bounce: 30, target: [0; 2] })
 }
 
 /// From `scripts/re/py/phys.py`, 1000 px further right.
@@ -255,7 +255,7 @@ fn the_same_input_gives_the_same_state() {
         for tick in 0..600 {
             let weapon = Weapon::Grenade;
             let at = at(500 + tick, 400);
-            let throw = Throw { weapon, at, angle: tick * 997, power: tick * 100, fuse: 3000, bounce: 60 };
+            let throw = Throw { weapon, at, angle: tick * 997, power: tick * 100, fuse: 3000, bounce: 60, target: [0; 2] };
             let input = [Input::Throw(throw)];
             events.extend(world.tick(if tick % 20 == 0 { &input } else { &[] }));
         }
@@ -267,7 +267,7 @@ fn the_same_input_gives_the_same_state() {
 }
 
 fn shot(weapon: Weapon, x: i32, y: i32, angle: i32, power: i32) -> Input {
-    Input::Throw(Throw { weapon, at: at(x, y), angle, power, fuse: 5000, bounce: 30 })
+    Input::Throw(Throw { weapon, at: at(x, y), angle, power, fuse: 5000, bounce: 30, target: [0; 2] })
 }
 
 /// To the right, half way up.

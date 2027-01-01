@@ -3,7 +3,7 @@
 
 use crate::body::Body;
 use crate::fixed::{ONE, atan2, cos, div, mul, normalize, sin};
-use crate::missile::thrown;
+use crate::missile::{aimed, thrown};
 use crate::weapon::Weapon;
 use crate::world::{Other, World};
 use crate::worm::{State, Worm};
@@ -336,7 +336,7 @@ impl World {
     pub(crate) fn drop_missile(&mut self, i: usize) {
         let Body { id, at, speed, .. } = self.bodies[i];
         let worm = self.worm(i);
-        let Worm { weapon, fuse, bounce, team, armed, .. } = *worm;
+        let Worm { weapon, fuse, bounce, team, armed, target, .. } = *worm;
         if !armed || weapon.row().shell().is_none() {
             return;
         }
@@ -347,7 +347,8 @@ impl World {
         }
         let ahead = weapon.row().ahead;
         let start = [at[0] + way[0] * ahead, at[1] + way[1] * ahead];
-        self.launch(thrown(weapon, start, way, power, fuse, bounce, Some(team)), Some(id));
+        let missile = thrown(weapon, start, way, power, fuse, bounce, Some(team));
+        self.launch(aimed(missile, target.unwrap_or(at)), Some(id));
         self.fired = Some(weapon);
         self.shot = true;
     }

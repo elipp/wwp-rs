@@ -31,6 +31,7 @@ use physics::worm::{Act, State, Worm};
 use crate::land_view::{Controls, Shown};
 use crate::setup::{Color, MAX_TEAMS};
 use crate::ui::{Face, Fonts, Labels, WHITE};
+use crate::target::{self, Target};
 use crate::weapon_box::{self, Grow, ease};
 use crate::weapon_panel::{self, Panel};
 use crate::{ball, drift, fire, hud, poison, rope, ui, view, water};
@@ -76,6 +77,10 @@ const POWER: usize = 0x275;
 const HOOKS: [usize; 2] = [0x4d, 0x4e];
 /// First of the teams' colors.
 const POINTER: usize = 0x1e;
+/// Of a target, by color.
+const MARKER: usize = 0x24;
+/// The pigeon's.
+const FEATHERS: usize = 0x8f;
 /// How many missiles outside the map are pointed at.
 const POINTERS: usize = 16;
 /// The pointer from the view's edge, its distance's center behind it. 0x411310.
@@ -92,6 +97,8 @@ const SUNK_PETROL_BOMB: usize = 51;
 const SUNK_DYNAMITE: usize = 62;
 const SUNK_SHEEP: usize = 36;
 const SUNK_SKUNK: usize = 43;
+const SUNK_PIGEON: usize = 46;
+const SUNK_HOMING: [usize; 2] = [54, 55];
 const SUNK_DRUM: usize = 19;
 const SUNK_GRAVE: usize = 5;
 const GRAVES: usize = 6;
@@ -136,9 +143,9 @@ const MISSILE_Z: f32 = 1.95;
 /// Dots at full power.
 const DOTS: i32 = 16;
 /// Ids of three sprites: level, uphill, downhill. 0x416090.
-const LEANING: [u32; 65] = [
-    0x94, 0xbe, 0x139, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x148, 0x14b, 0x14e, 0x1b7, 0x1c0, 0x1f4, 0x1f7, 0x200,
-    0x203, 0x20d, 0x219, 0x22b, 0x22e, 0x231, 0x23a, 0x23d, 0x240, 0x243, 0x246, 0x249, 0x24c, 0x24f, 0x252, 0x255, 0x25b,
+const LEANING: [u32; 67] = [
+    0x94, 0xbe, 0x139, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x148, 0x14b, 0x14e, 0x1b7, 0x1c0, 0x1c6, 0x1f4, 0x1f7, 0x200,
+    0x203, 0x20d, 0x219, 0x21f, 0x22b, 0x22e, 0x231, 0x23a, 0x23d, 0x240, 0x243, 0x246, 0x249, 0x24c, 0x24f, 0x252, 0x255, 0x25b,
     0x1ee, 0x1f1, 0x225, 0x228, 0x15a, 0x190, 0x123, 0x127, 0x154, 0x176, 0x179, 0x17c, 0x183, 0x186, 0x189, 0x18d, 0x199,
     0x19c, 0x19f, 0x1a2, 0x1a5, 0x1ba, 0x1bd, 0x213, 0x216, 0x9a, 0x13c, 0x172,
 ];
@@ -287,7 +294,9 @@ pub struct Art {
     fizzle: Reel,
     /// By color.
     pub pointers: Vec<Reel>,
-    trail: Reel,
+    pub markers: Vec<Reel>,
+    /// By the engine's id.
+    trails: [(usize, Reel); 2],
     pow: Vec<Reel>,
     blast: Vec<Reel>,
     flash: Vec<Reel>,
@@ -710,7 +719,7 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
         let files = files.lock().unwrap().take().expect("the plugin is built once");
         let Files { shapes, main, water, fonts, hud, waves, icons, panel } = files;
         let files = Banks { shapes, main, water };
-        app.add_plugins((ui::plugin(fonts), hud::plugin(hud), water::plugin(waves), drift::plugin, fire::plugin, ball::plugin, poison::plugin, rope::plugin, weapon_box::plugin(icons), weapon_panel::plugin(panel)));
+        app.add_plugins((ui::plugin(fonts), hud::plugin(hud), water::plugin(waves), drift::plugin, fire::plugin, ball::plugin, target::plugin, poison::plugin, rope::plugin, weapon_box::plugin(icons), weapon_panel::plugin(panel)));
         app.insert_resource(Time::<Fixed>::from_hz(50.0))
             .insert_resource(Arm { weapon: Weapon::Bazooka, fuse: 3, bounce: 30 })
             .init_resource::<Dice>()
@@ -725,13 +734,13 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
             })
             .add_systems(
                 RunFixedMainLoop,
-                (weapon_panel::control, aim)
+                (weapon_panel::control, target::control, aim)
                     .chain()
                     .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
                     .run_if(resource_exists::<Shown>),
             )
             // `effects` is the only one to despawn `Effect`s; `trail` spawns them before it, `happen` in `Update`.
-            .add_systems(FixedUpdate, ((tick, drift::tick, trail, weapon_panel::tick).chain().run_if(resource_exists::<Shown>), effects).chain());
+            .add_systems(FixedUpdate, ((tick, drift::tick, trail, weapon_panel::tick, target::tick).chain().run_if(resource_exists::<Shown>), effects).chain());
         // `happen` and `sync` are in `land_view`'s chain.
     }
 }
@@ -748,7 +757,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         (from..from + count).map(|i| Reel::new(&files.main, i, images)).collect()
     };
     let (pow, blast, flash, drums) = (reels(POW, 4), reels(BLAST, 4), reels(FLASH, 4), reels(DRUMS, 4));
-    let pointers = reels(POINTER, MAX_TEAMS);
+    let (pointers, markers) = (reels(POINTER, MAX_TEAMS), reels(MARKER, MAX_TEAMS));
     let [hits, casings] = [HITS, CASINGS].map(|of| of.map(|i| Reel::new(&files.main, i, images)));
     // 0x458dc0.
     let missiles = [
@@ -759,10 +768,16 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         (0x41, SUNK_CLUSTER_BOMB),
         (0x42, SUNK_CLUSTER),
         (0x43, SUNK_PETROL_BOMB),
+        (0x46, SUNK_HOMING[0]),
+        (0x47, SUNK_HOMING[1]),
         (0x59, SUNK_DYNAMITE),
         (0xa4, SUNK_SHEEP),
         (0xb8, SUNK_SKUNK),
         (0xb9, SUNK_SKUNK),
+        (0xba, SUNK_PIGEON),
+        (0xbb, SUNK_PIGEON + 1),
+        (0xbc, SUNK_PIGEON + 2),
+        (0xbd, SUNK_PIGEON + 3),
     ]
     .map(|(sprite, sunk)| (sprite, [Reel::new(&files.main, sprite - 2, images), Reel::new(&files.water, sunk, images)]));
     let mines = MINES.map(|i| Reel::new(&files.main, i, images));
@@ -773,7 +788,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     let mut burning = Reel::sheet(&files.main, &burning, images).into_iter();
     let [fizzle, scorched] = [(); 2].map(|_| burning.next().expect("one each"));
     let [fires, sparks, smoke] = [4, 4, 3].map(|n| burning.by_ref().take(n).collect::<Vec<_>>());
-    let trail = Reel::new(&files.main, TRAIL, images);
+    let trails = [TRAIL, FEATHERS].map(|i| (i + 2, Reel::new(&files.main, i, images)));
     let more = LEANING.iter().chain(&[FLY, BURN]).flat_map(|id| [id + 1, id + 2]);
     let worm = INFOS.iter().map(|i| i.id).chain(more).map(|id| {
         let reel = match id {
@@ -803,7 +818,8 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         scorched,
         fizzle,
         pointers,
-        trail,
+        markers,
+        trails,
         pow,
         blast,
         flash,
@@ -844,7 +860,7 @@ fn aim(
     mut controls: ResMut<Controls>,
     mut arm: ResMut<Arm>,
     mut play: ResMut<Play>,
-    mut panel: ResMut<Panel>,
+    (mut panel, mut target): (ResMut<Panel>, ResMut<Target>),
 ) {
     let mut chosen = panel.picked.take();
     let stock = shown.game.active().map_or(Stock::unlimited(), |a| shown.game.teams[a.team].stock);
@@ -876,7 +892,8 @@ fn aim(
     if keys.just_pressed(KeyCode::KeyE) {
         play.inputs.push(Input::Explode { at: center, size: controls.size });
     }
-    command(&keys, center, &arm, chosen, panel.takes_input, &shown.game, &mut play);
+    let told = (chosen, target.picked.take().map(to_game));
+    command(&keys, center, &arm, told, panel.takes_input || target.takes_input, &shown.game, &mut play);
 }
 
 /// The active worm's keys.
@@ -885,8 +902,9 @@ fn command(
     // Of the view.
     center: [i32; 2],
     arm: &Arm,
-    chosen: Option<Weapon>,
-    // The panel is up: only what sets the weapon.
+    // Chosen, and a target.
+    (chosen, target): (Option<Weapon>, Option<[i32; 2]>),
+    // The panel or the target's cursor is up: only what sets the weapon.
     busy: bool,
     game: &Game,
     play: &mut Play,
@@ -900,6 +918,8 @@ fn command(
     let mut acts = Vec::new();
     if let Some(weapon) = chosen {
         acts.push(Act::Choose(weapon));
+    } else if let Some(at) = target {
+        acts.push(Act::Target(at));
     }
     if keys.any_just_pressed(FUSES) {
         acts.push(Act::Fuse(arm.fuse * 1000));
@@ -1001,15 +1021,17 @@ fn trail(mut commands: Commands, art: Res<Art>, shown: Res<Shown>, play: Res<Pla
         if new || body.in_water || body.at[1] >> 16 >= world.water {
             continue;
         }
-        let rate = missile.shell().trail;
+        let (rate, (sprite, speed)) = missile.trail();
+        let Some((_, reel)) = art.trails.iter().find(|t| t.0 == sprite) else { continue };
+        let step = PUFF * speed / 100;
         for _ in (tick - 1) * rate / 25..tick * rate / 25 {
             let effect = Effect {
-                reel: art.trail.clone(),
+                reel: reel.clone(),
                 at: Vec2::new(body.at[0] as f32, body.at[1] as f32) / 65536.0,
                 speed: Vec2::new(dice.jitter(), dice.jitter()),
                 // A tick later: `sync` draws the missile between its last two places, it is not here yet.
-                phase: -PUFF,
-                step: PUFF,
+                phase: -step,
+                step,
                 kind: Kinds::Trail,
                 flip: false,
             };
@@ -1274,13 +1296,18 @@ pub fn sync(
                 let shell = missile.shell();
                 let walk = shell.walk.as_ref().zip(missile.animal);
                 let gas = walk.and_then(|(w, a)| w.gas.filter(|_| a.loose));
-                let [flying, sunk] = &art.missiles[&gas.map_or(shell.sprite, |g| g.1)];
-                let frame = match shell.faces {
+                let (sprite, faces) = missile.looks();
+                let vx = body.speed[0];
+                let flaps = missile.homing.filter(|_| faces == Faces::Flap);
+                let sprite = sprite + flaps.map_or(0, |_| (vx.abs() / 2 >> 16).min(3) as usize);
+                let [flying, sunk] = &art.missiles[&gas.map_or(sprite, |g| g.1)];
+                let frame = match faces {
                     // A turn in 50 ticks.
                     Faces::Walk if body.in_water => sunk.at(ticks % 50 * ONE / 50),
                     Faces::Walk => walk.and_then(|(_, a)| flying.at(a.phase)),
                     _ if body.in_water => sunk.at(0),
                     Faces::Angle => flying.at(angle),
+                    Faces::Flap => flaps.and_then(|h| flying.at(h.phase)),
                     Faces::Fuse => flying.at((ONE - div(missile.fuse, shell.fuse)).clamp(0, 0xffff)),
                     // 0: up, clockwise. 0x411510.
                     Faces::Flight => {
@@ -1289,7 +1316,7 @@ pub fn sync(
                     }
                 };
                 // (Its sprite looks right.)
-                (frame, walk.is_some_and(|(_, a)| a.facing < 0), None)
+                (frame, walk.is_some_and(|(_, a)| a.facing < 0) || flaps.is_some() && vx < 0, None)
             }
             // 0x410380.
             Kind::Mine(mine) => {
@@ -1572,7 +1599,7 @@ mod tests {
         let mut camera = app.world_mut().query_filtered::<&Transform, With<Camera2d>>();
         let camera = camera.single(app.world()).unwrap().translation.truncate();
         let at = to_game(camera + Vec2::Y * 340.0);
-        let throw = Throw { weapon, at, angle: 0, power, fuse, bounce: 30 };
+        let throw = Throw { weapon, at, angle: 0, power, fuse, bounce: 30, target: [0; 2] };
         app.world_mut().resource_mut::<Play>().inputs.push(Input::Throw(throw));
     }
 
@@ -1831,7 +1858,9 @@ mod tests {
             app.update();
         }
         for (code, weapon) in [
+            (KeyCode::F1, Weapon::HomingMissile),
             (KeyCode::F1, Weapon::Mortar),
+            (KeyCode::F1, Weapon::HomingPigeon),
             (KeyCode::F1, Weapon::Bazooka),
             (KeyCode::F2, Weapon::Grenade),
             (KeyCode::F2, Weapon::ClusterBomb),
@@ -2355,19 +2384,21 @@ mod tests {
         click(app, MouseButton::Right);
         assert_eq!((panel(app), hidden(app)), ((true, Some(Weapon::Bazooka)), false));
         let weapons = app.world().resource::<Panel>().weapons();
-        assert_eq!(weapons.iter().map(Vec::len).collect::<Vec<_>>(), [2, 4, 4, 4, 3, 3, 1, 2]);
+        assert_eq!(weapons.iter().map(Vec::len).collect::<Vec<_>>(), [4, 4, 4, 4, 3, 3, 1, 2]);
 
         // One cell with each press, not past the last row.
         for (code, weapon) in [
-            (KeyCode::ArrowRight, Some(Weapon::Mortar)),
+            (KeyCode::ArrowRight, Some(Weapon::HomingMissile)),
             (KeyCode::ArrowDown, Some(Weapon::ClusterBomb)),
             (KeyCode::ArrowRight, Some(Weapon::BananaBomb)),
             (KeyCode::ArrowRight, Some(Weapon::BattleAxe)),
             (KeyCode::ArrowRight, None),
             (KeyCode::ArrowLeft, Some(Weapon::BattleAxe)),
             (KeyCode::ArrowLeft, Some(Weapon::BananaBomb)),
-            (KeyCode::ArrowUp, None),
-            (KeyCode::ArrowUp, None),
+            (KeyCode::ArrowUp, Some(Weapon::Mortar)),
+            (KeyCode::ArrowUp, Some(Weapon::Mortar)),
+            (KeyCode::ArrowRight, Some(Weapon::HomingPigeon)),
+            (KeyCode::ArrowRight, None),
         ] {
             press(app, window, code, ButtonState::Pressed);
             updates(app, 3);
@@ -2386,7 +2417,7 @@ mod tests {
         assert_eq!(panel(app).1, Some(Weapon::PetrolBomb));
         move_by(app, 0.0, -1000.0);
         // Two physical px to one of the panel's.
-        move_by(app, 2.0 * 70.0, 0.0);
+        move_by(app, 2.0 * 100.0, 0.0);
         assert_eq!(panel(app).1, Some(Weapon::Mortar));
         key(app, window, KeyCode::Space);
         updates(app, 2);
@@ -2441,6 +2472,63 @@ mod tests {
             }
             assert_eq!(missiles(app), 0);
         }
+    }
+
+    /// The cursor takes mouse and keys until a click; then a marker stays until the missile is gone, which got there.
+    #[test]
+    fn needs_game_a_target_is_picked() {
+        let Some((mut app, window)) = app() else { return };
+        let app = &mut app;
+        selected_when_begun(app);
+        updates(app, 100);
+        let signs = |app: &mut App| {
+            let mut query = app.world_mut().query::<(&target::Sign, &Visibility)>();
+            let mut shown = [false; 2];
+            query.iter(app.world()).for_each(|(s, v)| shown[matches!(s, target::Sign::Marker) as usize] = *v != Visibility::Hidden);
+            shown
+        };
+        assert_eq!(signs(app), [false; 2]);
+        key(app, window, KeyCode::F1);
+        updates(app, 2);
+        assert_eq!((selected(app).worm().unwrap().weapon, signs(app)), (Weapon::HomingMissile, [true, false]));
+        let from = selected(app).at;
+        press(app, window, KeyCode::ArrowRight, ButtonState::Pressed);
+        updates(app, 10);
+        press(app, window, KeyCode::ArrowRight, ButtonState::Released);
+        app.update();
+        assert_eq!(selected(app).at, from);
+        let zoom = app.world().resource::<Controls>().zoom;
+        app.world_mut().write_message(bevy::input::mouse::MouseMotion { delta: Vec2::new(-40.0, -200.0) * zoom });
+        app.update();
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            app.world_mut().write_message(MouseButtonInput { button: MouseButton::Left, state, window });
+            app.update();
+        }
+        updates(app, 2);
+        let to = selected(app).worm().unwrap().target.unwrap();
+        let by = [0, 1].map(|k| (to[k] - from[k]) as f32 / 65536.0);
+        assert!(by[0].abs() < 6.0 && (by[1] + 232.0).abs() < 2.0, "{by:?}");
+        assert_eq!((signs(app), state(app), missiles(app)), ([false, true], State::Aiming, 0));
+        press(app, window, KeyCode::ArrowUp, ButtonState::Pressed);
+        updates(app, 64);
+        press(app, window, KeyCode::ArrowUp, ButtonState::Released);
+        press(app, window, KeyCode::Space, ButtonState::Pressed);
+        updates(app, 30);
+        press(app, window, KeyCode::Space, ButtonState::Released);
+        updates(app, 5);
+        let (mut nearest, mut images) = (f32::MAX, std::collections::HashSet::new());
+        while let Some(body) = physics(app).bodies().iter().find(|b| matches!(b.kind, Kind::Missile(_))) {
+            nearest = nearest.min(world_at(body.at).distance(world_at(to)));
+            let id = body.id;
+            assert!(signs(app)[1]);
+            let mut query = app.world_mut().query::<(&Looks, &Sprite)>();
+            images.extend(query.iter(app.world()).find(|(l, _)| l.body == id).map(|(_, s)| s.image.id()));
+            app.update();
+            assert_synced(app);
+        }
+        assert!(nearest < 20.0 && images.len() > 5, "{nearest} {}", images.len());
+        updates(app, 60);
+        assert_eq!(signs(app), [false; 2]);
     }
 
     /// By the mouse, in the range; it follows again 2 s later, or with a weapon chosen. Not while the panel is up.

@@ -492,11 +492,11 @@ impl Game {
         }
     }
 
-    /// If the active worm has none left of its weapon. 0x44f5d0.
+    /// If the active worm has none left of its weapon, or that would ask for a target at once (+0x08 = 0: never kept). 0x44f5d0.
     fn rearm(&mut self) {
         let Some(Active { team, worm }) = self.active else { return };
         let stock = self.teams[team].stock;
-        if self.body(worm).is_some_and(|(_, w)| !stock.has(w.weapon))
+        if self.body(worm).is_some_and(|(_, w)| !stock.has(w.weapon) || w.weapon.row().seeks())
             && let Some(weapon) = stock.first()
         {
             self.world.rearm(worm, weapon);
@@ -506,6 +506,25 @@ impl Game {
     /// The active team's weapon panel may be up: its worm can take another weapon. 0x450650.
     pub fn choosing(&self) -> Option<Active> {
         self.active.filter(|a| self.body(a.worm).is_some_and(|(_, w)| w.control && w.chooses()))
+    }
+
+    /// Its worm needs a target, and nothing else can be done. `Team` +0xa8, 0x44ec20.
+    pub fn targeting(&self) -> Option<Active> {
+        self.choosing().filter(|a| self.body(a.worm).is_some_and(|(_, w)| w.weapon.row().seeks() && w.target.is_none()))
+    }
+
+    /// Where the active worm or a missile in flight is to go. `Team` +0xf4.
+    pub fn target(&self) -> Option<(usize, [i32; 2])> {
+        let chosen = self.active.and_then(|a| {
+            let (_, worm) = self.body(a.worm)?;
+            Some((a.team, worm.target.filter(|_| worm.armed && worm.weapon.row().seeks())?))
+        });
+        chosen.or_else(|| {
+            self.world.bodies.iter().find_map(|b| match &b.kind {
+                Kind::Missile(m) => Some((m.team?, m.homing?.target)),
+                _ => None,
+            })
+        })
     }
 
     fn record(&mut self) {

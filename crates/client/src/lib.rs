@@ -12,6 +12,7 @@ mod play;
 mod poison;
 mod rope;
 mod setup;
+mod target;
 mod ui;
 mod view;
 mod viewer;

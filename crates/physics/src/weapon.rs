@@ -9,12 +9,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::fixed::ONE;
 use crate::flame::Fuel;
+use crate::homing::Seek;
 
 /// With its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Weapon {
     Bazooka = 1,
+    HomingMissile = 2,
     Mortar = 3,
+    HomingPigeon = 4,
     Grenade = 6,
     ClusterBomb = 7,
     BananaBomb = 8,
@@ -47,6 +50,8 @@ pub enum Faces {
     Angle = 1,
     /// The way it flies.
     Flight = 2,
+    /// Wings, `Homing::phase`; with speed the next of four sprites.
+    Flap = 3,
     /// Its own phase, `Animal::phase`.
     Walk = 6,
 }
@@ -86,6 +91,8 @@ pub struct Shell {
     pub walk: Option<Walk>,
     /// Lit where it bursts. +0xf0 = 2, +0xf8..+0x104.
     pub(crate) fire: Option<Fuel>,
+    /// +0xa4 = 1.
+    pub seek: Option<Seek>,
 }
 
 /// Of a missile that walks: `animal`. Offsets as in `Shell`.
@@ -306,6 +313,11 @@ impl Row {
         self.shell().is_some_and(|s| s.fuse == 0)
     }
 
+    /// Needs a target first: the cursor takes the player's keys until then. 0x458cc0.
+    pub fn seeks(&self) -> bool {
+        self.shell().is_some_and(|s| s.seek.is_some())
+    }
+
     /// Has a crosshair.
     pub fn aims(&self) -> bool {
         self.hand.aims
@@ -377,6 +389,7 @@ const ROCKET: Shell = Shell {
     friction: 0,
     walk: None,
     fire: None,
+    seek: None,
 };
 
 /// Bursts by its fuse.
@@ -397,6 +410,7 @@ const BOMB: Shell = Shell {
     friction: 100,
     walk: None,
     fire: None,
+    seek: None,
 };
 
 const BAZOOKA: Row = Row {
@@ -410,6 +424,61 @@ const BAZOOKA: Row = Row {
     lowest: 0,
     highest: ONE,
     hand: LAUNCHER,
+};
+
+const SEEKER: Hand = Hand { hold: 0x21f, raise: 0x1c6, ..HAND };
+
+/// Tumbles until it steers.
+const HOMING_MISSILE: Row = Row {
+    load: Load::Missile(Shell {
+        lower: 5,
+        sprite: 0x47,
+        faces: Faces::Angle,
+        trail: 0,
+        wind: 0,
+        fuse: 10000,
+        collides: 0,
+        seek: Some(Seek {
+            wait: 500,
+            life: 3500,
+            avoids: false,
+            sprite: 0x46,
+            faces: Faces::Flight,
+            trail: 50,
+            puff: (0x8e, 100),
+        }),
+        ..ROCKET
+    }),
+    hand: SEEKER,
+    ..BAZOOKA
+};
+
+/// Water, too, sets it off; it is lost there.
+const HOMING_PIGEON: Row = Row {
+    load: Load::Missile(Shell {
+        triggers: TOUCHED | WATER,
+        lower: 25,
+        size: 75,
+        sprite: 0xba,
+        faces: Faces::Flap,
+        trail: 0,
+        wind: 0,
+        fuse: 10000,
+        collides: 0,
+        seek: Some(Seek {
+            wait: 505,
+            life: 4540,
+            avoids: true,
+            sprite: 0xba,
+            faces: Faces::Flap,
+            trail: 10,
+            puff: (0x91, 20),
+        }),
+        ..ROCKET
+    }),
+    power: Some(33),
+    hand: SEEKER,
+    ..BAZOOKA
 };
 
 const MORTAR: Row = Row {
@@ -762,9 +831,11 @@ const BASEBALL_BAT: Row = Row {
 };
 
 impl Weapon {
-    pub const ALL: [Weapon; 23] = [
+    pub const ALL: [Weapon; 25] = [
         Weapon::Bazooka,
+        Weapon::HomingMissile,
         Weapon::Mortar,
+        Weapon::HomingPigeon,
         Weapon::Grenade,
         Weapon::ClusterBomb,
         Weapon::BananaBomb,
@@ -807,13 +878,29 @@ impl Weapon {
     /// A turn may start with it unasked. +0x08.
     fn usual(self) -> bool {
         use Weapon::*;
-        !matches!(self, BananaBomb | Minigun | DragonBall | SuicideBomber | Prod | Dynamite | Mine | Sheep | BaseballBat | Skunk)
+        !matches!(
+            self,
+            HomingMissile
+                | HomingPigeon
+                | BananaBomb
+                | Minigun
+                | DragonBall
+                | SuicideBomber
+                | Prod
+                | Dynamite
+                | Mine
+                | Sheep
+                | BaseballBat
+                | Skunk
+        )
     }
 
     pub fn row(self) -> &'static Row {
         match self {
             Weapon::Bazooka => &BAZOOKA,
+            Weapon::HomingMissile => &HOMING_MISSILE,
             Weapon::Mortar => &MORTAR,
+            Weapon::HomingPigeon => &HOMING_PIGEON,
             Weapon::Grenade => &GRENADE,
             Weapon::ClusterBomb => &CLUSTER_BOMB,
             Weapon::BananaBomb => &BANANA_BOMB,
@@ -904,7 +991,9 @@ impl From<Stock> for BTreeMap<Weapon, i32> {
 impl Default for Stock {
     fn default() -> Self {
         Self::unlimited()
+            .with(Weapon::HomingMissile, 1)
             .with(Weapon::Mortar, 5)
+            .with(Weapon::HomingPigeon, 0)
             .with(Weapon::ClusterBomb, 3)
             .with(Weapon::BananaBomb, 0)
             .with(Weapon::BattleAxe, 2)

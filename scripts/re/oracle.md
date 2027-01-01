@@ -38,6 +38,9 @@ same. Not checked: how a worm slides after it, the comments' randoms.
 Animals (`oracle.py animals COUNT SEED`, `animals.txt`, `ANIMALS`, test in `reference.rs`): sheep and skunks walking, hopping, turning, in water, set off by
 fire, place, facing, phase, fuse, gas. Seeds 1 (30), 2..7 (120 each): no mismatch. Not checked: hitting bodies, let go in a jump, the turn's end.
 
+Homing missiles and pigeons (`oracle.py seekers COUNT SEED`, `seekers.txt`, `SEEKERS`, test in `reference.rs`): steering, land ahead, water. Seeds 1 (60), 2..6 (200
+each): no mismatch. Not checked: the cursor, hitting bodies, sprites.
+
 ## How the original is run
 - Image at 0x400000, stack, heap; page 0 is mapped because fs:[0] (exception list) lands there. FPU control word 0x27f. Imports are not
   resolved: whatever reaches one has to be stubbed.

@@ -3,8 +3,9 @@
 use crate::animal::Animal;
 use crate::body::{Body, FRICTION, Kind, WATER, layer};
 use crate::fixed::{ONE, cos, mul, sin};
+use crate::homing::Homing;
 use crate::shape;
-use crate::weapon::{Clusters, Shell, Weapon};
+use crate::weapon::{Clusters, Faces, Shell, Weapon};
 use crate::world::World;
 
 /// Of a throw at full power, a tick.
@@ -12,6 +13,10 @@ pub(crate) const SPEED: i32 = 24;
 /// Pixels; outside it explodes.
 const RANGE: std::ops::RangeInclusive<i32> = -4000 * ONE..=5920 * ONE;
 pub const TICK_MS: i32 = 20;
+/// Px further down that one goes while it steers.
+const STEERED: i32 = 0x80;
+/// Of a trail.
+const PUFF: (usize, i32) = (0x8e, 100);
 /// Of the fuse, ms.
 const CRY: i32 = 800;
 
@@ -32,6 +37,8 @@ pub struct Missile {
     pub(crate) due: bool,
     /// If its shell walks.
     pub animal: Option<Animal>,
+    /// If its shell seeks.
+    pub homing: Option<Homing>,
 }
 
 impl Missile {
@@ -39,6 +46,28 @@ impl Missile {
         let row = self.weapon.row();
         let clusters = row.clusters.as_ref().filter(|_| self.cluster);
         clusters.map(|c| &c.shell).or(row.shell()).expect("guns have no missiles")
+    }
+
+    /// The engine's id of its sprite, what that shows. 0x411510.
+    pub fn looks(&self) -> (usize, Faces) {
+        let shell = self.shell();
+        match &shell.seek {
+            Some(seek) if self.steers() => (seek.sprite, seek.faces),
+            _ => (shell.sprite, shell.faces),
+        }
+    }
+
+    /// Puffs a second; their sprite and its speed, percent.
+    pub fn trail(&self) -> (i32, (usize, i32)) {
+        let shell = self.shell();
+        match &shell.seek {
+            Some(seek) if self.steers() => (seek.trail, seek.puff),
+            _ => (shell.trail, PUFF),
+        }
+    }
+
+    fn steers(&self) -> bool {
+        self.homing.is_some_and(|h| h.steers())
     }
 }
 
@@ -53,6 +82,8 @@ pub struct Throw {
     pub fuse: i32,
     /// Percent, the player's; the game has 30 and 60.
     pub bounce: i32,
+    /// For those that seek.
+    pub target: [i32; 2],
 }
 
 /// 0x421f20. `direction`: a unit vector; `fuse`, `bounce`: the player's.
@@ -65,8 +96,16 @@ pub(crate) fn thrown(
     bounce: i32,
     team: Option<usize>,
 ) -> Body {
-    let missile = Missile { weapon, cluster: false, fuse, bounce, team, hit: None, due: false, animal: None };
+    let missile = Missile { weapon, cluster: false, fuse, bounce, team, hit: None, due: false, animal: None, homing: None };
     flying(missile, at, direction.map(|d| mul(d, power) * SPEED))
+}
+
+/// Steers there if it can.
+pub(crate) fn aimed(mut body: Body, target: [i32; 2]) -> Body {
+    if let Kind::Missile(missile) = &mut body.kind {
+        missile.homing = missile.shell().seek.as_ref().map(|seek| Homing::new(seek, target));
+    }
+    body
 }
 
 /// `missile.fuse` is the player's.
@@ -94,8 +133,8 @@ impl World {
             return;
         }
         let direction = [sin(throw.angle), -cos(throw.angle)];
-        let Throw { weapon, at, power, fuse, bounce, .. } = *throw;
-        self.launch(thrown(weapon, at, direction, power, fuse, bounce, None), None);
+        let Throw { weapon, at, power, fuse, bounce, target, .. } = *throw;
+        self.launch(aimed(thrown(weapon, at, direction, power, fuse, bounce, None), target), None);
     }
 
     /// `by`: its thrower, which does not set it off here; after that it does not while they overlap. 0x420120.
@@ -140,7 +179,7 @@ impl World {
             // What it says.
             self.random();
         }
-        if at[1] >> 16 >= depth {
+        if at[1] >> 16 >= depth + if missile.steers() { STEERED } else { 0 } {
             self.bodies[i].gone = true;
             return;
         }
@@ -150,6 +189,7 @@ impl World {
             let Kind::Missile(missile) = &self.bodies[i].kind else { return };
             missile.clone()
         } else {
+            self.update_homing(i);
             missile
         };
         if burst {

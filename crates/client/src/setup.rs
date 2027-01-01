@@ -91,7 +91,7 @@ impl Default for Setup {
             worms: worms.map(String::from),
         });
         // Not the scheme's: there are no crates to find these in.
-        let stock = Stock::default().with(Weapon::BananaBomb, 1).with(Weapon::Minigun, 1).with(Weapon::SuicideBomber, 1);
+        let stock = Stock::default().with(Weapon::HomingPigeon, 1).with(Weapon::BananaBomb, 1).with(Weapon::Minigun, 1).with(Weapon::SuicideBomber, 1);
         Self {
             teams: teams.collect(),
             worms: 4,

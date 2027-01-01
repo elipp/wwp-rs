@@ -348,7 +348,7 @@ fn full_power_fires() {
 fn a_grenade_bounces_off_a_standing_worm() {
     let (mut world, id) = standing(floor, 500);
     let angle = 0x4000;
-    let throw = Throw { weapon: Weapon::Grenade, at: at(450, 590), angle, power: 0x4000, fuse: 5000, bounce: 30 };
+    let throw = Throw { weapon: Weapon::Grenade, at: at(450, 590), angle, power: 0x4000, fuse: 5000, bounce: 30, target: [0; 2] };
     world.tick(&[Input::Throw(throw)]);
     let turned = until(&mut world, 20, |w| w.bodies()[1].speed[0] < 0);
     assert_eq!((turned, world.bodies()[1].at[0] >> 16), (8, 492));
@@ -403,7 +403,7 @@ fn missiles(world: &World) -> usize {
 fn a_bazooka_bursts_on_a_worm_and_does_not_bump_it() {
     let (mut hit, id) = standing(floor, 500);
     let throw =
-        Throw { weapon: Weapon::Bazooka, at: at(450, 590), angle: 0x4000, power: 0x4000, fuse: 5000, bounce: 30 };
+        Throw { weapon: Weapon::Bazooka, at: at(450, 590), angle: 0x4000, power: 0x4000, fuse: 5000, bounce: 30, target: [0; 2] };
     hit.tick(&[Input::Throw(throw)]);
     let mut ticks = 1;
     let center = loop {
@@ -468,6 +468,8 @@ fn choosing_raises_the_weapon_of_one_that_stands() {
         (Weapon::ClusterBomb, 0x148, 0x24f),
         (Weapon::BananaBomb, 0x14b, 0x252),
         (Weapon::PetrolBomb, 0x14e, 0x255),
+        (Weapon::HomingMissile, 0x1c6, 0x21f),
+        (Weapon::HomingPigeon, 0x1c6, 0x21f),
         (Weapon::Mortar, 0x1c0, 0x219),
         (Weapon::Shotgun, 0x1f7, 0x22b),
         (Weapon::Handgun, 0x200, 0x23a),
@@ -529,7 +531,7 @@ fn a_mortar_is_not_aimed_straight_up() {
 #[test]
 fn a_mortar_scatters_upward() {
     let (mut world, id) = standing(floor, 500);
-    let throw = Throw { weapon: Weapon::Mortar, at: at(520, 560), angle: 0x8000, power: ONE, fuse: 0, bounce: 30 };
+    let throw = Throw { weapon: Weapon::Mortar, at: at(520, 560), angle: 0x8000, power: ONE, fuse: 0, bounce: 30, target: [0; 2] };
     world.tick(&[Input::Throw(throw)]);
     until(&mut world, 10, |w| missiles(w) == 5);
     assert!(world.bodies()[1..].iter().all(|b| b.speed[1] < 0));

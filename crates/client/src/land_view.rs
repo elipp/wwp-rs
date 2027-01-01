@@ -21,8 +21,9 @@ use physics::world::World as Physics;
 use crate::play::{self, Art, Play};
 use crate::setup::{Color, Setup, Team};
 use crate::view::{self, rgba};
+use crate::target::Target;
 use crate::weapon_panel::Panel;
-use crate::{ball, drift, fire, hud, poison, rope, ui, water, weapon_box, weapon_panel};
+use crate::{ball, drift, fire, hud, poison, rope, target, ui, water, weapon_box, weapon_panel};
 
 const TILE: i32 = 128;
 const MAX_ZOOM: f32 = 16.0;
@@ -142,7 +143,7 @@ pub fn plugin(maps: Maps) -> impl Fn(&mut App) + Send + Sync + 'static {
                     choose,
                     show.run_if(resource_changed::<Maps>),
                     look,
-                    (play::happen, upload, play::sync, poison::tint, poison::draw, drift::draw, fire::draw, ball::draw, rope::draw, weapon_box::draw, play::point, water::flow, hud::clocks, hud::teams, hud::gauge, hud::line, weapon_panel::draw, ui::text, ui::place).run_if(resource_exists::<Shown>).chain(),
+                    (play::happen, upload, play::sync, poison::tint, poison::draw, drift::draw, fire::draw, ball::draw, rope::draw, weapon_box::draw, target::draw, play::point, water::flow, hud::clocks, hud::teams, hud::gauge, hud::line, weapon_panel::draw, ui::text, ui::place).run_if(resource_exists::<Shown>).chain(),
                     title,
                 )
                     .chain(),
@@ -275,7 +276,7 @@ fn look(
     time: Res<Time>,
     motion: Res<AccumulatedMouseMotion>,
     touches: Res<Touches>,
-    panel: Res<Panel>,
+    (panel, target): (Res<Panel>, Res<Target>),
     scroll: Res<AccumulatedMouseScroll>,
     shown: Option<Res<Shown>>,
     window: Single<&Window>,
@@ -302,7 +303,7 @@ fn look(
     let pan = if TOUCH {
         let mut fingers = touches.iter();
         fingers.next().filter(|_| fingers.next().is_none()).map_or(Vec2::ZERO, |f| -f.delta())
-    } else if panel.takes_input || panel.up || controls.free || !window.focused {
+    } else if panel.takes_input || panel.up || target.cursor().is_some() || controls.free || !window.focused {
         Vec2::ZERO
     } else {
         motion.delta
@@ -313,7 +314,7 @@ fn look(
         controls.hold = HOLD;
     }
     if controls.hold == 0.0
-        && let Some(at) = play::focus(&shown.game)
+        && let Some(at) = target.cursor().or_else(|| play::focus(&shown.game))
     {
         // Not past the map's sides and bottom; along an axis that fits not at all.
         let half = window.physical_size().as_vec2() / zoom / 2.0;
