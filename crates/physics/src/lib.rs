@@ -12,6 +12,7 @@ pub mod mine;
 pub mod missile;
 pub mod rope;
 pub mod shape;
+pub mod torch;
 pub mod turn;
 pub mod weapon;
 pub mod world;

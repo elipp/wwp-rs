@@ -1,9 +1,10 @@
 //! What a worm does to those beside it: no missiles, at most the dragon ball (`Task_FireBall`, 0x448db0, update 0x449100).
-//! Left out: the uppercut's hole (0x421020, 0x4210b0, land vf3), the suicide bomber's gas (`Task_Gass`, 0x44c8b0).
+//! Left out: the suicide bomber's gas (`Task_Gass`, 0x44c8b0).
 
 use crate::body::{Body, layer};
 use crate::fixed::{ONE, cos, sin};
 use crate::missile::TICK_MS;
+use crate::shape;
 use crate::weapon::{Blow, FireBall, Load, Push};
 use crate::world::{Event, Puff, World};
 use crate::worm::State;
@@ -68,6 +69,21 @@ impl World {
     pub(crate) fn enter_uppercut(&mut self, i: usize) {
         let Load::Uppercut { rise, .. } = self.worm(i).weapon.row().load else { return };
         self.bodies[i].speed = [0, -RISE * rise / 100];
+        self.punch_hole(i);
+    }
+
+    /// Where it will be.
+    fn punch_hole(&mut self, i: usize) {
+        let Body { at: [x, y], speed: [_, vy], .. } = self.bodies[i];
+        if vy < 0 {
+            self.carve(shape::PUNCHED, [x >> 16, (y + vy >> 16) - 2]);
+        }
+    }
+
+    /// `hole`: index of `shapes`.
+    pub(crate) fn carve(&mut self, hole: usize, [x, y]: [i32; 2]) {
+        let hole = &self.shapes[hole];
+        self.events.extend(self.land.carve(&hole.mask, hole.origin, x, y).map(Event::Dug));
     }
 
     /// Hits on the way up only. 0x4210b0.
@@ -85,6 +101,7 @@ impl World {
             if let Load::Uppercut { blow, .. } = &self.worm(i).weapon.row().load {
                 self.blow(i, at, blow);
             }
+            self.punch_hole(i);
         }
     }
 

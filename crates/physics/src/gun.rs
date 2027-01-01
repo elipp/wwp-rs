@@ -99,7 +99,7 @@ impl World {
             return;
         }
         match hit {
-            Hit::Minigun => {
+            Hit::Minigun | Hit::Torch => {
                 damage /= worm.hits + 1;
                 worm.hits += 1;
             }

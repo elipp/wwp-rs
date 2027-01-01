@@ -48,8 +48,8 @@ pub enum Event {
     Struck { at: [i32; 2], sprite: usize },
     /// The water took it.
     Flood(Rect),
-    /// A flame took some land.
-    Burn(Rect),
+    /// A flame, an uppercut or a blowtorch took some land.
+    Dug(Rect),
     Smoke { at: [i32; 2], puff: Puff, count: i32 },
     /// A mine that went out instead of off.
     Dud([i32; 2]),

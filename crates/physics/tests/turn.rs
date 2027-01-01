@@ -5,7 +5,7 @@ use loader::pixels::{Palette, Pixels};
 use physics::body::{Body, Kind};
 use physics::fixed::ONE;
 use physics::missile::Throw;
-use physics::shape::Shape;
+use physics::shape::{self, Shape};
 use physics::turn::{Game, Message, Scheme, Sudden};
 use physics::weapon::{Stock, Weapon};
 use physics::world::{Event, Input, World};
@@ -30,7 +30,11 @@ fn game_under(roof: usize, scheme: Scheme, seed: u32, teams: &[&[i32]]) -> Game 
     let grenade = Shape::full(7, 5, [3, 2]);
     let mut worm = Mask::new(9, 16);
     (0..16 * 9).for_each(|i| worm.set(i % 9, i / 9, true));
-    let shapes = vec![grenade.clone(), grenade.clone(), grenade, Shape { mask: worm, origin: [4, 9] }];
+    let mut shapes = vec![grenade; 17];
+    shapes[shape::WORM] = Shape { mask: worm, origin: [4, 9] };
+    shapes[shape::PUNCHED] = Shape::full(19, 23, [9, 14]);
+    shapes[shape::TORCHED..].fill(Shape::full(18, 19, [13, 12]));
+    shapes[shape::TORCHED + 3..].fill(Shape::full(18, 19, [4, 12]));
     let mut world = World::new(Land::new(&image, &soil, [0; 4]), shapes, HEIGHT as i32, seed);
     let mut spawn = |&x: &i32| world.spawn_worm([x * ONE, 550 * ONE]).unwrap();
     let teams: Vec<Vec<u32>> = teams.iter().map(|t| t.iter().map(&mut spawn).collect()).collect();
@@ -1052,6 +1056,108 @@ fn an_uppercut_rises_and_comes_down() {
     assert_eq!((to.at[0], to.at[1] >> 16, to.collides & 4), (from[0], from[1] >> 16, 4));
 }
 
+/// Out of a cave, 30 px of land above it.
+#[test]
+fn an_uppercut_goes_through_land() {
+    let mut game = game(&[&[600], &[1500]]);
+    let id = begin(&mut game);
+    let mut cave = Mask::new(100, 50);
+    (0..100 * 50).for_each(|i| cave.set(i % 100, i / 100, true));
+    game.world.land.carve(&cave, [0, 0], 550, 630);
+    act(&mut game, Act::Choose(Weapon::FirePunch));
+    game.tick(&[Input::Worm { id, act: Act::Place([600 * ONE, 660 * ONE]) }]);
+    for _ in 0..100 {
+        game.tick(&[]);
+    }
+    assert_eq!((worm(&game, id).state, body(&game, id).unwrap().at[1] >> 16), (State::Aiming, 673));
+    act(&mut game, Act::Fire);
+    until(&mut game, 60, |g| worm(g, id).state == State::Uppercut);
+    until(&mut game, 60, |g| body(g, id).unwrap().speed[1] > 0);
+    assert!((595..610).contains(&(body(&game, id).unwrap().at[1] >> 16)));
+    assert!((600..630).all(|y| !game.world.land.solid(600, y) && game.world.land.solid(620, y)));
+    until(&mut game, 200, |g| g.retreat() > 0);
+}
+
+/// Fires it with `aims` first.
+fn torch(aims: &[Act]) -> (Game, u32) {
+    let mut game = game(&[&[600], &[1500]]);
+    let id = begin(&mut game);
+    act(&mut game, Act::Choose(Weapon::BlowTorch));
+    act(&mut game, Act::Right);
+    act(&mut game, Act::Up);
+    act(&mut game, Act::Down);
+    for &aim in aims {
+        for _ in 0..16 {
+            game.tick(&[]);
+        }
+        act(&mut game, aim);
+    }
+    for _ in 0..60 {
+        game.tick(&[]);
+    }
+    act(&mut game, Act::Fire);
+    until(&mut game, 5, |g| worm(g, id).state == State::Torching);
+    (game, id)
+}
+
+/// 27 px a second, for 5 s.
+#[test]
+fn a_blowtorch_digs_down() {
+    let (mut game, id) = torch(&[Act::Down]);
+    assert_eq!(worm(&game, id).aim, 0x5400);
+    let from = body(&game, id).unwrap().at;
+    assert_eq!(until(&mut game, 400, |g| worm(g, id).state != State::Torching), 250);
+    assert_eq!(worm(&game, id).state, State::Standing);
+    let to = body(&game, id).unwrap();
+    let [dx, dy] = [0, 1].map(|k| to.at[k] - from[k] >> 16);
+    assert!((125..=136).contains(&dx) && (50..90).contains(&dy) && !to.immovable, "{dx} {dy}");
+    // There and behind it; above there is a roof.
+    let [x, y] = to.at.map(|a| a >> 16);
+    assert!(!game.world.land.solid(x, y) && !game.world.land.solid(x - 20, y - 12) && game.world.land.solid(x, y - 25));
+    until(&mut game, 5, |g| g.retreat() > 0);
+    until(&mut game, 60, |g| worm(g, id).anim.id == 0xc4);
+}
+
+/// Level, as it starts; on flat ground it just walks. Turned meanwhile; fire ends it.
+#[test]
+fn a_blowtorch_is_steered_and_stopped() {
+    let (mut game, id) = torch(&[]);
+    assert_eq!(worm(&game, id).aim, 0x8000);
+    for _ in 0..20 {
+        game.tick(&[]);
+    }
+    let y = body(&game, id).unwrap().at[1];
+    assert!(y >> 16 < 600);
+    // Held: a step each 16 ticks.
+    let steps: Vec<i32> = (0..40).map(|_| {
+        act(&mut game, Act::Up);
+        worm(&game, id).aim
+    }).collect();
+    assert_eq!((steps[0], steps[39]), (0xaa00, 0xaa00));
+    act(&mut game, Act::Down);
+    assert_eq!(worm(&game, id).aim, 0x8000);
+    for _ in 0..14 {
+        act(&mut game, Act::Down);
+    }
+    assert_eq!(worm(&game, id).aim, 0x8000);
+    act(&mut game, Act::Down);
+    act(&mut game, Act::Down);
+    assert_eq!(worm(&game, id).aim, 0x5400);
+    act(&mut game, Act::Fire);
+    assert_ne!(worm(&game, id).state, State::Torching);
+    until(&mut game, 60, |g| g.retreat() > 0);
+}
+
+#[test]
+fn a_blowtorch_hurts() {
+    let (mut game, other) = strike(Weapon::BlowTorch, 30);
+    until(&mut game, 120, |g| worm(g, other).state == State::Tumbling);
+    assert_eq!(worm(&game, other).health, HEALTH - 15);
+    let [vx, vy] = body(&game, other).unwrap().speed;
+    assert!(vx > 0 && vy < 0);
+    until(&mut game, 3000, |g| g.active().is_some_and(|a| a.worm == other));
+}
+
 /// From a jump, too: both take the turn's shot.
 #[test]
 fn punch_and_ball_in_a_jump() {
@@ -1101,7 +1207,7 @@ fn a_suicide_bomber_is_gone() {
 #[test]
 fn unused_tools_are_put_away() {
     use Weapon::*;
-    for (weapon, hold) in [(BattleAxe, 0x199), (FirePunch, 0x1a5), (SuicideBomber, 0x154), (Prod, 0x176), (BaseballBat, 0x213)] {
+    for (weapon, hold) in [(BattleAxe, 0x199), (FirePunch, 0x1a5), (SuicideBomber, 0x154), (Prod, 0x176), (BaseballBat, 0x213), (BlowTorch, 0x9a)] {
         let mut game = game_at(Scheme { turn: 3, ..quick() }, 0, &[&[200], &[1700]]);
         let id = begin(&mut game);
         act(&mut game, Act::Choose(weapon));

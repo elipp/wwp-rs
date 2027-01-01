@@ -21,6 +21,7 @@ use physics::fixed::{ONE, cos, div, mul, sin};
 use physics::flame::Flame;
 use physics::melee::Ball;
 use physics::shape::{self, Shape};
+use physics::torch::BURN;
 use physics::turn::{Game, Scheme};
 use physics::weapon::{Faces, Stock, Weapon};
 use physics::world::{Event, GRAVITY, Impact, Input, Puff, World as Physics};
@@ -126,11 +127,11 @@ const PUFF: i32 = 0x147a;
 /// Dots at full power.
 const DOTS: i32 = 16;
 /// Ids of three sprites: level, uphill, downhill. 0x416090.
-const LEANING: [u32; 58] = [
+const LEANING: [u32; 60] = [
     0x94, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x148, 0x14b, 0x1b7, 0x1c0, 0x1f4, 0x1f7, 0x200,
     0x203, 0x20d, 0x219, 0x22b, 0x22e, 0x231, 0x23a, 0x23d, 0x240, 0x243, 0x246, 0x249, 0x24c, 0x24f, 0x252, 0x25b,
     0x1ee, 0x1f1, 0x225, 0x228, 0x15a, 0x190, 0x123, 0x127, 0x154, 0x176, 0x179, 0x17c, 0x183, 0x186, 0x189, 0x18d, 0x199,
-    0x19c, 0x19f, 0x1a2, 0x1a5, 0x1ba, 0x1bd, 0x213, 0x216,
+    0x19c, 0x19f, 0x1a2, 0x1a5, 0x1ba, 0x1bd, 0x213, 0x216, 0x9a, 0x13c,
 ];
 const WALK: u32 = 0x94;
 const FLY: u32 = 0xa0;
@@ -746,7 +747,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     let [fizzle, scorched] = [(); 2].map(|_| burning.next().expect("one each"));
     let [fires, sparks, smoke] = [4, 4, 3].map(|n| burning.by_ref().take(n).collect::<Vec<_>>());
     let trail = Reel::new(&files.main, TRAIL, images);
-    let more = LEANING.iter().chain(&[FLY]).flat_map(|id| [id + 1, id + 2]);
+    let more = LEANING.iter().chain(&[FLY, BURN]).flat_map(|id| [id + 1, id + 2]);
     let worm = INFOS.iter().map(|i| i.id).chain(more).map(|id| {
         let reel = match id {
             ..WATER_IDS => Reel::new(&files.main, id as usize - 2, images),
@@ -1044,7 +1045,7 @@ pub fn happen(
                 };
                 wisps(reel, &mut dice, pixels(at), Kinds::Haze, count, smokes)
             }
-            Event::Flood(rows) | Event::Burn(rows) => {
+            Event::Flood(rows) | Event::Dug(rows) => {
                 shown.dirty.push(rows);
                 continue;
             }
@@ -1175,12 +1176,19 @@ fn pose<'a>(art: &'a Art, body: &Body, worm: &Worm) -> (Option<&'a Frame>, bool,
     if worm.anim.id & REVERSED != 0 {
         phase = 0xffff - phase.min(0xffff);
     }
-    let at = (worm.state == State::Walking && id == WALK).then_some([worm.base, body.at[1]]);
+    let strides = matches!((worm.state, id), (State::Walking, WALK) | (State::Torching, BURN));
+    let at = strides.then_some([worm.base, body.at[1]]);
     if LEANING.contains(&id) {
         id += match worm.hill {
             1 => 1,
             -1 => 2,
             _ => 0,
+        };
+    } else if id == BURN {
+        id += match worm.aim {
+            ..0x8000 => 2,
+            0x8000 => 0,
+            _ => 1,
         };
     } else if id == FLY {
         let [x, y] = body.at;
@@ -2226,7 +2234,7 @@ mod tests {
         click(app, MouseButton::Right);
         assert_eq!((panel(app), hidden(app)), ((true, Some(Weapon::Bazooka)), false));
         let weapons = app.world().resource::<Panel>().weapons();
-        assert_eq!(weapons.iter().map(Vec::len).collect::<Vec<_>>(), [2, 4, 4, 4, 2, 1, 1]);
+        assert_eq!(weapons.iter().map(Vec::len).collect::<Vec<_>>(), [2, 4, 4, 4, 2, 2, 1]);
 
         // One cell with each press, not past the last row.
         for (code, weapon) in [

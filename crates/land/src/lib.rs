@@ -14,7 +14,7 @@ use mask::Mask;
 const BORDER: i32 = 8;
 /// A flame's holes: side and the pixel that is at the flame, both axes. 0x4916f0.
 const BURNS: [(i32, i32); 4] = [(6, 3), (5, 2), (4, 2), (3, 1)];
-/// Their rim's width. 0x491460.
+/// The rim's width, of `carve`, too. 0x491460.
 const BURN_RIM: i32 = 5;
 /// Its stripes, 0x47f270.
 const STRIPES: [[u8; 4]; 2] = [[255, 128, 128, 255], [255, 255, 128, 255]];
@@ -187,6 +187,27 @@ impl Land {
         Some(part)
     }
 
+    /// A hole shaped as `shape`, its pixel `origin` at (`x`, `y`). vf3, 0x493170; the rim: 0x491460.
+    pub fn carve(&mut self, shape: &Mask, origin: [i32; 2], x: i32, y: i32) -> Option<Rect> {
+        if self.indestructible {
+            return None;
+        }
+        let (x0, y0) = (x - origin[0], y - origin[1]);
+        let all = Rect { x0: x0 - BURN_RIM, y0: y0 - BURN_RIM, x1: x0 + shape.width() + BURN_RIM, y1: y0 + shape.height() + BURN_RIM };
+        let part = all.intersect(self.clip)?;
+        let pixels = || (part.y0..part.y1).flat_map(move |y| (part.x0..part.x1).map(move |x| (x, y)));
+        for (x, y) in pixels().filter(|&(x, y)| shape.get(x - x0, y - y0)) {
+            self.dig(x, y);
+        }
+        let near = |x: i32, y: i32| (-BURN_RIM..=BURN_RIM).any(|dy| (-BURN_RIM..=BURN_RIM).any(|dx| shape.get(x - x0 + dx, y - y0 + dy)));
+        for (x, y) in pixels() {
+            if self.solid.get(x, y) && near(x, y) {
+                self.paint(x, y, self.rim);
+            }
+        }
+        Some(part)
+    }
+
     /// Takes a pixel out; even where it is dug out already. Of 0x491ba0.
     fn dig(&mut self, x: i32, y: i32) {
         if self.soil_mask.get(x, y) {
@@ -296,6 +317,23 @@ mod tests {
         land.burn(3, 100, 100);
         let holes = (98..103).flat_map(|y| (98..103).map(move |x| (x, y))).filter(|&(x, y)| !land.solid(x, y));
         assert_eq!(holes.collect::<Vec<_>>(), [(100, 99), (99, 100), (100, 100), (101, 100), (100, 101)]);
+    }
+
+    /// The rim is the shape grown by a square, also round a corner.
+    #[test]
+    fn a_shape_is_carved() {
+        let mut land = land(0);
+        let mut shape = Mask::new(4, 3);
+        [(1, 0), (0, 1), (1, 1), (2, 1)].iter().for_each(|&(x, y)| shape.set(x, y, true));
+        assert_eq!(land.carve(&shape, [1, 1], 100, 100), Some(Rect { x0: 94, y0: 94, x1: 108, y1: 107 }));
+        let holes = (90..110).flat_map(|y| (90..110).map(move |x| (x, y))).filter(|&(x, y)| !land.solid(x, y));
+        assert_eq!(holes.collect::<Vec<_>>(), [(100, 99), (99, 100), (100, 100), (101, 100)]);
+        assert_eq!(land.color(99, 100), soil_at(99, 100));
+        for (x, y, color) in [(94, 95, RIM), (94, 94, GROUND), (95, 94, RIM), (105, 94, RIM), (106, 94, GROUND), (106, 95, RIM), (107, 100, GROUND), (100, 106, GROUND)] {
+            assert_eq!((land.solid(x, y), land.color(x, y)), (true, color), "{x} {y}");
+        }
+        land.indestructible = true;
+        assert_eq!(land.carve(&shape, [1, 1], 200, 100), None);
     }
 
     #[test]

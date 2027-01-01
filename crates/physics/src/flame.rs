@@ -210,7 +210,7 @@ impl World {
                 0x4000.. => 2,
                 _ => 3,
             };
-            self.events.extend(self.land.burn(hole, at[0] >> 16, at[1] >> 16).map(Event::Burn));
+            self.events.extend(self.land.burn(hole, at[0] >> 16, at[1] >> 16).map(Event::Dug));
         }
     }
 

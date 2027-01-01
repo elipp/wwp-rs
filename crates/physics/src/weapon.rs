@@ -28,6 +28,7 @@ pub enum Weapon {
     Prod = 20,
     Dynamite = 21,
     Mine = 22,
+    BlowTorch = 32,
     BaseballBat = 35,
     NinjaRope = 37,
 }
@@ -121,6 +122,8 @@ pub enum Hit {
     Uzi = 5,
     Ball = 6,
     Bat = 7,
+    /// As `Minigun`.
+    Torch = 8,
     Uppercut = 9,
     /// Damage is percent of its health.
     Axe = 0xb,
@@ -161,6 +164,14 @@ pub struct FireBall {
     pub(crate) life: i32,
 }
 
+/// Its words from row +0x34.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Torch {
+    pub(crate) blow: Blow,
+    /// ms. +0x40.
+    pub(crate) life: i32,
+}
+
 /// Row 0x25's bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Line {
@@ -189,6 +200,8 @@ pub enum Load {
     Ball(FireBall),
     /// `State::Chopping`. +0x30 = 0x12.
     Chop(Blow),
+    /// `torch`. +0x30 = 0xb.
+    Torch(Torch),
     /// `State::Bursting`; size of its blast, +0x38. +0x30 = 5.
     Bomber(i32),
 }
@@ -260,7 +273,7 @@ impl Row {
 
     /// Row +0x2c = 4 but the rope.
     pub(crate) fn melee(&self) -> bool {
-        matches!(self.load, Load::Blow(_) | Load::Uppercut { .. } | Load::Ball(_) | Load::Chop(_) | Load::Bomber(_))
+        matches!(self.load, Load::Blow(_) | Load::Uppercut { .. } | Load::Ball(_) | Load::Chop(_) | Load::Torch(_) | Load::Bomber(_))
     }
 
     /// The player's fuse counts.
@@ -598,6 +611,26 @@ const PROD: Row = melee(
     Hand { swing: Some(0x179), ends: &[(0x179, 0x17c)], ..tool(0x176) },
 );
 
+const BLOW_TORCH: Row = Row {
+    lowest: 0x5400,
+    highest: 0xaa00,
+    ..melee(
+        Load::Torch(Torch {
+            blow: Blow {
+                hit: Hit::Torch,
+                ahead: 12,
+                reach: [12, 25],
+                damage: 15,
+                push: Push::Up { angle: 15, power: 30 },
+                layers: 0x874c,
+                sprite: None,
+            },
+            life: 5000,
+        }),
+        Hand { hold: 0x9a, raise: 0x13c, ..HAND },
+    )
+};
+
 const BASEBALL_BAT: Row = Row {
     lowest: 0x8000,
     highest: 0xd800,
@@ -616,7 +649,7 @@ const BASEBALL_BAT: Row = Row {
 };
 
 impl Weapon {
-    pub const ALL: [Weapon; 18] = [
+    pub const ALL: [Weapon; 19] = [
         Weapon::Bazooka,
         Weapon::Mortar,
         Weapon::Grenade,
@@ -633,6 +666,7 @@ impl Weapon {
         Weapon::Prod,
         Weapon::Dynamite,
         Weapon::Mine,
+        Weapon::BlowTorch,
         Weapon::BaseballBat,
         Weapon::NinjaRope,
     ];
@@ -675,6 +709,7 @@ impl Weapon {
             Weapon::Prod => &PROD,
             Weapon::Dynamite => &DYNAMITE,
             Weapon::Mine => &MINE,
+            Weapon::BlowTorch => &BLOW_TORCH,
             Weapon::BaseballBat => &BASEBALL_BAT,
             Weapon::NinjaRope => &NINJA_ROPE,
         }
@@ -754,6 +789,7 @@ impl Default for Stock {
             .with(Weapon::SuicideBomber, 0)
             .with(Weapon::Dynamite, 1)
             .with(Weapon::Mine, 2)
+            .with(Weapon::BlowTorch, 3)
             .with(Weapon::BaseballBat, 1)
             .with(Weapon::NinjaRope, 5)
     }

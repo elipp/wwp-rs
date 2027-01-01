@@ -6,9 +6,13 @@ use loader::img::Img;
 pub const MISSILE: usize = 2;
 pub const WORM: usize = 3;
 pub const DRUM: usize = 9;
+/// Holes, no bodies: an uppercut's (land shape 3), a blowtorch's (6..=11): up, level, down to the left, then to the right.
+/// 0x4916f0.
+pub const PUNCHED: usize = 10;
+pub const TORCHED: usize = 11;
 
-/// Ids 2..: x0, y0, x1, y1 (exclusive) and the pixel that is at the body's position.
-const CUTS: [[i32; 6]; 8] = [
+/// Ids 2..=13: x0, y0, x1, y1 (exclusive) and the pixel that is at the body's position.
+const CUTS: [[i32; 6]; 12] = [
     [0x2d, 0x07, 0x34, 0x0c, 0x30, 0x09],
     [0x0d, 0x0a, 0x16, 0x1a, 0x11, 0x13],
     [0x2e, 0x24, 0x41, 0x37, 0x37, 0x2d],
@@ -17,6 +21,10 @@ const CUTS: [[i32; 6]; 8] = [
     [0x2d, 0x07, 0x2e, 0x08, 0x2d, 0x07],
     [0x173, 0x09, 0x1d8, 0x1b, 0x1a2, 0x03],
     [0x1e5, 0x07, 0x1f9, 0x26, 0x1ef, 0x16],
+    [0xc8, 0x03, 0xdb, 0x1a, 0xd1, 0x11],
+    [0x140, 0x00, 0x160, 0x20, 0x151, 0x13],
+    [0x100, 0x00, 0x120, 0x20, 0x111, 0x13],
+    [0x120, 0x00, 0x140, 0x20, 0x131, 0x13],
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,7 +57,21 @@ impl Shape {
             }
             Shape { mask, origin: [x - x0, y - y0] }
         });
-        [none.clone(), none].into_iter().chain(cuts).collect()
+        let mut shapes: Vec<Shape> = [none.clone(), none].into_iter().chain(cuts).collect();
+        let right: Vec<Shape> = shapes[TORCHED..].iter().map(Shape::mirrored).collect();
+        shapes.extend(right);
+        shapes
+    }
+
+    /// Around its origin; what then is left of x 0 is cut off.
+    fn mirrored(&self) -> Shape {
+        let mut mask = Mask::new(self.mask.width() as usize, self.mask.height() as usize);
+        for y in 0..mask.height() {
+            for x in 0..mask.width() {
+                mask.set(x, y, self.mask.get(2 * self.origin[0] - x, y));
+            }
+        }
+        Shape { mask, origin: self.origin }
     }
 
     /// Whether they overlap with the bodies at these 16.16 positions. 0x493940.

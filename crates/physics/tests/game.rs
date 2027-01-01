@@ -9,7 +9,7 @@ use loader::img;
 use loader::theme::Theme;
 use physics::anim::INFOS;
 use physics::fixed::ONE;
-use physics::shape::{MISSILE, Shape, WORM};
+use physics::shape::{MISSILE, Shape, TORCHED, WORM};
 use physics::turn::{Game, Scheme};
 use physics::weapon::Weapon;
 use physics::world::{Input, World};
@@ -31,10 +31,16 @@ fn needs_game_shapes_are_cut() {
     let Some(game) = game() else { return };
     let gfx = Archive::open(&game.join("data/Gfx/Gfx.dir")).unwrap();
     let shapes = Shape::cut(&img::parse(gfx.get("masks.img").unwrap()).unwrap());
-    assert_eq!(shapes.len(), 10);
+    assert_eq!(shapes.len(), 17);
     assert_eq!(shapes[MISSILE], Shape::full(7, 5, [3, 2]));
     let worm = &shapes[WORM];
     assert_eq!((worm.mask.width(), worm.mask.height(), worm.origin), (9, 16, [4, 9]));
+    // A tunnel is as high as the worm, its floor is under the feet.
+    for (n, hole) in shapes[TORCHED..].iter().enumerate() {
+        let solid = |dx: i32, dy: i32| hole.mask.get(hole.origin[0] + dx, hole.origin[1] + dy);
+        let ahead = if n < 3 { -1 } else { 1 };
+        assert!((-9..=3).all(|dy| solid(0, dy)) && solid(12 * ahead, 0) && !solid(-6 * ahead, 0), "{n}");
+    }
     let rows: Vec<i32> = (0..16).map(|y| (0..9).filter(|&x| worm.mask.get(x, y)).count() as i32).collect();
     assert_eq!(rows, [7, 7, 7, 7, 9, 9, 9, 9, 9, 9, 7, 7, 7, 5, 5, 5]);
 }
@@ -103,7 +109,7 @@ fn needs_game_rounds_end() {
                     4 => acts.push(Act::JumpUp),
                     5 => acts.push(Act::Fire),
                     6..9 => acts.push(Act::Release),
-                    n @ 9..27 => acts.push(Act::Choose(Weapon::ALL[n as usize - 9])),
+                    n @ 9..28 => acts.push(Act::Choose(Weapon::ALL[n as usize - 9])),
                     _ => {}
                 }
                 acts.push(held);

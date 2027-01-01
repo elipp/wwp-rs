@@ -7,6 +7,7 @@ use crate::fixed::{ONE, cos, div, mul, sin};
 use crate::missile::{SPEED, TICK_MS, thrown};
 use crate::rope::Hook;
 use crate::shape;
+use crate::torch;
 use crate::weapon::{Load, Weapon};
 use crate::world::{Climb, Event, Other, Puff, World};
 
@@ -24,10 +25,13 @@ const WAY: [i32; 15] = [
     0x8000, 0x10000, 0x18000, 0x20000, 0x38000, 0x54000, 0x6c000, 0x80000, 0x84000, 0x88000, 0x8c000, 0x90000, 0x90000,
     0x90000, 0x90000,
 ];
-const WALK_PHASE: i32 = 0xf5c;
+pub(crate) const WALK_PHASE: i32 = 0xf5c;
 const CLIMB: i32 = 8;
 const JUMP: i32 = 0x48000;
 const AIM_STEP: i32 = 0x200;
+/// The blowtorch's: up, down, and the ticks from one to the next.
+const NOTCHES: [i32; 2] = [0x3333, -0x2aaa];
+const NOTCHED: i32 = 0x10;
 /// Of the power, a tick.
 const CHARGE: i32 = 0x369;
 /// Updates: the shotgun's cocking, and from then to the shot. 0x420c60, 0x4229d0.
@@ -84,6 +88,8 @@ pub enum State {
     Uppercut = 9,
     /// The first shot of the rope is out.
     Roping = 0xd,
+    /// The blowtorch.
+    Torching = 0xe,
     /// The battle axe.
     Chopping = 0xf,
     /// Off the rope, until it hits something.
@@ -124,7 +130,7 @@ impl State {
     /// Using the weapon. 0x414df0.
     pub(crate) fn acting(self) -> bool {
         use State::*;
-        matches!(self, Charging | Firing | Thrown | Done | Uppercut | Roping | Chopping | Bursting)
+        matches!(self, Charging | Firing | Thrown | Done | Uppercut | Roping | Torching | Chopping | Bursting)
     }
 
     /// Ends its turn. 0x458960.
@@ -203,8 +209,12 @@ pub struct Worm {
     /// Where the walking cycle began: it is drawn there, the frames have the way. +0x204.
     pub base: i32,
     /// +0x1fc, +0x200.
-    cycle: i32,
-    phase: i32,
+    pub(crate) cycle: i32,
+    pub(crate) phase: i32,
+    /// ms the blowtorch has left. +0x290.
+    pub(crate) gas: i32,
+    /// Ticks until it aims up, down by another step: the blowtorch's. +0x1c4, +0x1c8.
+    notched: [i32; 2],
     /// +0x2b0, +0x2b4.
     jump: Jump,
     /// It is its turn. +0x104.
@@ -248,7 +258,7 @@ pub struct Worm {
     pub hook: Hook,
     /// +0x1a4, and whether it is to be measured: +0x1a8.
     slope: i32,
-    measure: bool,
+    pub(crate) measure: bool,
 }
 
 impl Worm {
@@ -318,6 +328,9 @@ impl Worm {
     fn raise(&mut self, from: State) {
         self.power = 0;
         self.aim = self.aim.min(self.weapon.row().highest);
+        if let Load::Torch(_) = self.weapon.row().load {
+            self.aim = notch(self.aim);
+        }
         if from != State::Done {
             let hand = &self.weapon.row().hand;
             self.anim.clear();
@@ -378,6 +391,11 @@ impl Worm {
     }
 }
 
+/// The blowtorch's aim: down, level or up. 0x41eb80, 0x4206e0.
+fn notch(aim: i32) -> i32 {
+    (aim * 6 + 0x8000 >> 16).clamp(2, 4) * ONE / 6 & !(AIM_STEP - 1)
+}
+
 /// Speed. 0x41a3f0, case 0x14.
 fn impulse(jump: Jump, facing: i32) -> [i32; 2] {
     let angle = match jump {
@@ -417,6 +435,8 @@ impl World {
             base: at[0],
             cycle: -1,
             phase: 0,
+            gas: 0,
+            notched: [0, 0],
             jump: Jump::Forward,
             selected: false,
             weapon: Weapon::Bazooka,
@@ -478,6 +498,9 @@ impl World {
         let vy = self.bodies[i].speed[1].abs();
         let (fall_damage, shots) = (self.fall_damage, self.line.shots);
         let from = self.worm(i).state;
+        if from == State::Torching {
+            self.leave_torch(i);
+        }
         if from == State::Jumping || to == State::Jumping {
             self.bodies[i].slides = to != State::Jumping;
         }
@@ -587,6 +610,10 @@ impl World {
             State::Uppercut => {
                 worm.anim.push(anim::UPPERCUT[0]);
                 self.enter_uppercut(i);
+            }
+            State::Torching => {
+                worm.anim.push(torch::BURN);
+                self.enter_torch(i);
             }
             State::Chopping => worm.anim.push(anim::CHOP[0]),
             State::Bursting => worm.anim.push(anim::BURST),
@@ -741,6 +768,10 @@ impl World {
                 let laid = worm.weapon.row().laid() && worm.armed;
                 let melee = worm.weapon.row().melee();
                 match state {
+                    State::Torching => {
+                        self.set_state(i, State::Standing);
+                        return;
+                    }
                     State::Hanging | State::Crouching | State::Jumping | State::Landing | State::Falling if laid => {
                         // 0x422d20.
                         worm.power = worm.weapon.row().power.unwrap_or(0) * ONE / 100;
@@ -959,6 +990,7 @@ impl World {
     /// What is held. 0x418e90.
     fn steer(&mut self, i: usize) {
         let worm = self.worm(i);
+        worm.notched = worm.notched.map(|n| (n - 1).max(0));
         let held = std::mem::take(&mut worm.held);
         let [left, right, up, down] = held;
         let state = worm.state;
@@ -975,7 +1007,8 @@ impl World {
                 self.set_state(i, State::Standing);
             }
             let row = self.worm(i).weapon.row();
-            if (state.ready() && self.worm(i).armed) || state.acting() && state != State::Roping && row.aims() && !row.melee() {
+            let turns = row.aims() && !row.melee() || matches!(row.load, Load::Torch(_));
+            if (state.ready() && self.worm(i).armed) || state.acting() && state != State::Roping && turns {
                 self.aim(i, if up { AIM_STEP } else { -AIM_STEP });
             }
         } else if state == State::Walking {
@@ -991,6 +1024,15 @@ impl World {
         }
         let worm = self.worm(i);
         if !worm.weapon.row().aims() {
+            return;
+        }
+        if let Load::Torch(_) = worm.weapon.row().load {
+            let down = (by < 0) as usize;
+            if worm.notched[down] == 0 {
+                worm.aim += NOTCHES[down];
+                worm.notched[down] = NOTCHED;
+            }
+            worm.aim = notch(worm.aim);
             return;
         }
         worm.aim = ((worm.aim + by) & !(AIM_STEP - 1)).clamp(worm.weapon.row().lowest, worm.weapon.row().highest);
@@ -1087,6 +1129,7 @@ impl World {
                 }
             }
             State::Uppercut => self.uppercut(i),
+            State::Torching => self.torch(i),
             // 0x41e000.
             State::Chopping => match anim::CHOP.iter().position(|&id| id == anim) {
                 Some(n @ 0..2) if phase >= ONE => {
@@ -1181,6 +1224,7 @@ impl World {
         match &weapon.row().load {
             Load::Blow(blow) => return self.blow(i, self.bodies[i].at, blow),
             Load::Uppercut { .. } => return self.set_state(i, State::Uppercut),
+            Load::Torch(_) => return self.set_state(i, State::Torching),
             Load::Chop(_) => return self.set_state(i, State::Chopping),
             Load::Bomber(_) => return self.set_state(i, State::Bursting),
             Load::Ball(ball) => return self.throw_ball(i, ball),
