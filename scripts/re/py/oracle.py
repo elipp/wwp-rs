@@ -8,6 +8,7 @@
 #   ... oracle.py bungees COUNT SEED > FILE  (for crates/physics/src/rope.rs)
 #   ... oracle.py gas COUNT SEED > FILE      (for crates/physics/src/gas.rs)
 #   ... oracle.py animals COUNT SEED > FILE  (for crates/physics/src/animal.rs)
+#   ... oracle.py crates COUNT SEED > FILE   (for crates/physics/src/supply.rs)
 #   ... oracle.py seekers COUNT SEED > FILE  (for crates/physics/src/homing.rs)
 # Real: weapons' table 0x461410, aim 0x41e6b0, launch 0x421f20, constructor 0x4133f0, step 0x408750 with masks, the missiles' parent
 # (Task_Filter, 0x447ae0) with update 0x413d10, clusters 0x4139d0, destructor 0x414620, craters 0x492ff0.
@@ -406,6 +407,115 @@ def seekers(count, seed):
             rects = terrain(rng)
             print('land', *(v for r in rects for v in r))
         end = flight(rng, rects, SEEKERS)
+        seen[end] = seen.get(end, 0) + 1
+    print(seen, hits, file=sys.stderr)
+
+# Crates: real place search 0x432e60, constructor 0x40d3f0, update 0x40ceb0, steps; the burst 0x40c440 only ends it. Bodies of the base
+# class beside them: they are in the way of the search and of the fall, none moves.
+def crate(rng, rects):
+    water, wind, seed = rng.choice((H, H, rng.randint(150, H))), rng.randint(-0x4000, 0x4000), rng.getrandbits(32)
+    game = Game(rects, water, wind, seed)
+    g = game.g
+    put(g + 0x20, scape)
+    put(scape, 0x83726c)
+    # The picture, 8 bpp, is what the search looks at: also holes that show soil.
+    solid = bytearray(W * H)
+    for x0, y0, x1, y1 in rects:
+        for y in range(y0, y1): solid[y * W + x0:y * W + x1] = bytes([1]) * (x1 - x0)
+    dug = []
+    for _ in range(rng.choice((0, 0, 1, 3))):
+        x, y = rng.randint(0, W - 100), rng.randint(150, H - 70)
+        dug.append((x, y, rng.randint(5, 100), rng.randint(5, 70)))
+        for py in range(y, y + dug[-1][3]):
+            for px in range(x, x + dug[-1][2]):
+                if solid[py * W + px]: solid[py * W + px] = 2
+    picture, mask = alloc(0x2c), get(scape + 0x900)
+    call(0x401660, picture, W, H, 8)
+    put(picture, 0x81532c)
+    data, stride = get(picture + 0x18, 2)
+    for y in range(H): mu.mem_write(data + stride * y, bytes(solid[y * W:y * W + W]))
+    put(scape + 0x8fc, picture)
+    data, stride = get(mask + 0x18, 2)
+    for y in range(H):
+        line = solid[y * W:y * W + W]
+        mu.mem_write(data + stride * y, sum(1 << x for x in range(W) if line[x] == 1).to_bytes(stride, 'little'))
+    top_border = rng.random() < 0.2
+    put(g + 0x576c, int(top_border))
+    put(g + 0x600, 1)  # damage
+    for n, w, h, ox, oy in ((3, 9, 16, 4, 9), (5, 24, 29, 12, 19)):
+        image = alloc(0x2c)
+        call(0x401660, image, 24, 32, 1)
+        put(image, 0x8152cc)
+        for y in range(h):
+            for x in range(w): call(0x404160, image, x, y, 1)
+        mask = alloc(0x9c)
+        call(0x4933c0, mask, 0, 0, w, h, ox, oy, image)
+        put(g + 0x164 + n * 4, mask)
+    print('crate', int(top_border), water, wind, seed)
+    for d in dug: print('dug', *d)
+    for _ in range(rng.choice((0, 2, 5, 12))):
+        layer, shape = rng.choice(((2, 3), (3, 3), (8, 2), (9, 5), (11, 2), (15, 5)))
+        at = [rng.randint(-10 << 16, W + 10 << 16), rng.randint(-30 << 16, H << 16)]
+        body = alloc(0x400)
+        call(0x40b930, body, game.parent, layer, shape)
+        put(body + 0x84, *at)
+        put(body + 0x40, 1)
+        put(body + 0x48, 1)
+        print('body', layer, shape, *at)
+    to = alloc(8)
+    found = call(0x432e60, g, to, to + 4, 0, 1) & 0xff
+    print('place', found, *(get(to, 2) if found else (0, 0)), game.seed())
+    if not found: return 'no place'
+    if rng.random() < 0.3: put(to, rng.randint(20 << 16, W - 20 << 16), rng.randint(-200 << 16, 200 << 16))
+    at = get(to, 2)
+    what = alloc(0x164)
+    put(what + 4, *at)
+    put(what + 0x14, 1)
+    put(what + 0x1c, 7, 3)
+    c = alloc(0x284)
+    call(0x40d3f0, c, game.parent, what, 2 if at[1] < -0x63ffff else 1)
+    print('falls', *at)
+    bursts.clear()
+    data = alloc(32)
+    rests = 0
+    for tick in range(1, 1500):
+        blasts.clear()
+        game.step()
+        rests = rests + 1 if get(c + 0x90, 2) == [0, 0] and get(c + 0xf8) == 0x68 else 0
+        if rests > 40: break
+        if rng.random() < 0.004:
+            size, by = rng.choice((25, 50, 75)), [get(c + 0x84 + 4 * k) + rng.randint(-120, 120) * 65536 for k in range(2)]
+            call(0x492ff0, scape, size, by[0] >> 16, by[1] >> 16)
+            put(data, 1, *by, 100, size, 0, 0)
+            call(0x40ceb0, c, 0, 0x1d, 28, data)
+            print('blast', tick, size, *by)
+        game.update()
+        game.after()
+        if bursts or not in_parent(game, c):
+            print('end', tick, int(bool(bursts)))
+            return 'burst' if bursts else 'sunk'
+        if tick % 10 == 0:
+            print('at', tick, *get(c + 0x84, 2), *get(c + 0x90, 2), get(c + 0xf8), get(c + 0x108))
+    return 'lies'
+
+bursts = []
+in_parent = lambda game, body: body in game.missiles()
+
+def crates(count, seed):
+    rng = random.Random(seed)
+    table()
+    landscape()
+    for at, n in ((0x40be20, 0), (0x40bd40, 4), (0x43f8c0, 12), (0x43f7d0, 48)): stub(at, n, lambda *_: 0)
+    stub(0x40c440, 0, lambda this, _: bursts.append(this))
+    watch(0x40c6d0, 'chute')
+    print('# By scripts/re/py/oracle.py crates', count, seed, 'from w2.exe\'s own code.')
+    print('size', W, H)
+    seen = {}
+    for n in range(count):
+        if n % 10 == 0:
+            rects = terrain(rng)
+            print('land', *(v for r in rects for v in r))
+        end = crate(rng, rects)
         seen[end] = seen.get(end, 0) + 1
     print(seen, hits, file=sys.stderr)
 
@@ -914,6 +1024,7 @@ def animals(count, seed):
 
 if sys.argv[1] == 'seekers': seekers(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'animals': animals(int(sys.argv[2]), int(sys.argv[3]))
+elif sys.argv[1] == 'crates': crates(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'gas': gas(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'flames': flames(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'petrol': flames(int(sys.argv[2]), int(sys.argv[3]), True)

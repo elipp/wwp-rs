@@ -8,7 +8,8 @@ use loader::archive::Archive;
 use loader::img::{self, Img};
 use physics::fixed::ONE;
 use physics::gas::COMMENTS;
-use physics::turn::Message;
+use physics::supply::Goods;
+use physics::turn::{HEALTH_COMMENTS, Message, WEAPON_COMMENTS};
 use physics::weapon::Weapon;
 
 use crate::land_view::Shown;
@@ -176,6 +177,7 @@ pub fn name(weapon: Weapon) -> &'static str {
         Weapon::BaseballBat => "Baseball Bat",
         Weapon::NinjaRope => "Ninja Rope",
         Weapon::Bungee => "Bungee",
+        Weapon::Parachute => "Parachute",
         Weapon::HolyHandGrenade => "Holy Hand Grenade",
         Weapon::PetrolBomb => "Petrol Bomb",
         Weapon::Skunk => "Skunk",
@@ -218,6 +220,42 @@ const SICK: [&str; COMMENTS] = [
     "{} is feeling ropey.",
 ];
 
+/// 0x927838.
+const WEAPON_CRATE: [&str; WEAPON_COMMENTS] = [
+    "A weapon crate!",
+    "A jewel from the heavens!",
+    "A gift from the Gods!",
+    "Party time!",
+    "This ain't no packed lunch!",
+    "I wonder what it contains?",
+    "What's in the box?",
+    "Quick! A weapon drop!",
+    "First come, first served",
+    "Lucky, lucky, lucky!",
+    "Christmas comes early!",
+    "Is it your birthday?",
+    "How fortunate!",
+    "Cool things come in small packages",
+    "Someone likes you...",
+    "Collect and destroy!",
+    "Gift wrapped and ready to rock!",
+    "It`s raining weapons!",
+    "Can we tempt you with this?",
+];
+
+/// 0x927d48.
+const HEALTH_CRATE: [&str; HEALTH_COMMENTS] = [
+    "Certainly a healthy option...",
+    "Dr Davidson's cure-all.",
+    "Grab it while you can.",
+    "Collect or save, the choice is yours.",
+    "Energy bundle!",
+    "This might save your bacon...",
+    "Red cross, worm happy.",
+    "Energy boost!",
+    "Very tempting...",
+];
+
 /// 0x464320, 0x464330, 0x464340.
 fn shots(left: i32) -> String {
     match left {
@@ -241,6 +279,9 @@ pub fn line(time: Res<Time>, shown: Res<Shown>, line: Single<(&mut Line, &mut Te
             Message::Weapon { weapon: which, left, fuse, bounce } => (None, weapon(which, left, fuse, bounce)),
             Message::Shots { team, left } => (Some(team), shots(left)),
             Message::Sick { team, worm, comment } => (None, SICK[comment].replace("{}", shown.name(team, worm))),
+            Message::Crate { health, comment } => (None, if health { HEALTH_CRATE[comment] } else { WEAPON_CRATE[comment] }.into()),
+            Message::Took { team, goods: Goods::Weapon { weapon, count } } => (Some(team), format!("{count}x {}", name(weapon))),
+            Message::Took { team, goods: Goods::Health(health) } => (Some(team), format!("+{health}")),
             Message::SuddenDeath => (None, "Sudden death!".into()),
             Message::Won(team) => (Some(team), format!("{} wins!", shown.teams[team].name)),
             Message::Draw => (None, "Draw".into()),

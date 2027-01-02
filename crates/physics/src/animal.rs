@@ -77,6 +77,11 @@ impl World {
     pub(crate) fn update_animal(&mut self, i: usize) {
         let Kind::Missile(missile) = &self.bodies[i].kind else { return };
         let (walk, team) = (missile.shell().walk.as_ref().expect("its shell walks"), missile.team);
+        // 0x4133a0.
+        if let Some(team) = team {
+            let by = self.animal(i).by.and_then(|id| self.find(id));
+            self.take_crate(self.bodies[i].at, team, by);
+        }
         self.amble(i, walk);
         if let Some((poison, _)) = walk.gas {
             let Animal { facing, loose, .. } = *self.animal(i);

@@ -6,6 +6,7 @@ use physics::body::{Body, Kind};
 use physics::fixed::ONE;
 use physics::missile::Throw;
 use physics::shape::{self, Shape};
+use physics::supply::{Crate, Drop, Goods};
 use physics::turn::{Game, Message, Scheme, Sudden};
 use physics::weapon::{Stock, Weapon};
 use physics::world::{Event, Input, World};
@@ -1526,5 +1527,134 @@ fn homing_missiles_go_where_told() {
         // Its next turn.
         until(&mut game, 9000, |g| g.active().is_some_and(|a| a.worm == id));
         assert!(game.targeting().is_none() && worm(&game, id).weapon == Weapon::Bazooka);
+    }
+}
+
+/// One is used up, the turn goes on, another weapon is in hand.
+#[test]
+fn the_parachute_costs_one_but_no_turn() {
+    let scheme = Scheme { stock: Stock::unlimited().with(Weapon::Parachute, 2), ..quick() };
+    let mut game = game_at(scheme, 0, &[&[600], &[1500]]);
+    let id = begin(&mut game);
+    act(&mut game, Act::Place([600 * ONE, 100 * ONE]));
+    act(&mut game, Act::Choose(Weapon::Parachute));
+    until(&mut game, 60, |g| worm(g, id).state == State::Gliding);
+    let team = game.active().unwrap().team;
+    assert_eq!((game.teams[team].stock.of(Weapon::Parachute), worm(&game, id).weapon), (1, Weapon::Bazooka));
+    act(&mut game, Act::Choose(Weapon::Grenade));
+    act(&mut game, Act::Fire);
+    assert!(matches!(game.world.bodies().last().unwrap().kind, Kind::Missile(_)));
+    assert_eq!((worm(&game, id).state, active(&game)), (State::Gliding, id));
+}
+
+fn crates<'a>(game: &'a Game) -> Vec<(&'a Body, &'a Crate)> {
+    let found = |b: &'a Body| match b {
+        Body { kind: Kind::Crate(c), .. } => Some((b, c)),
+        _ => None,
+    };
+    game.world.bodies().iter().filter_map(found).collect()
+}
+
+/// It comes before a turn, by parachute, and is at rest when that begins.
+#[test]
+fn crates_come_between_turns() {
+    for seed in 0..12 {
+        let healthy = seed % 2 == 0;
+        let [health_crates, weapon_crates] = [healthy, !healthy].map(|b| 100 * b as i32);
+        let scheme = Scheme { turn: 1, weapon_crates, health_crates, stock: Stock::default(), ..no_crates() };
+        let mut game = game_at(scheme, seed, &[&[200], &[1700]]);
+        game.tick(&[]);
+        until(&mut game, 10, |g| !crates(g).is_empty());
+        let (_, c) = crates(&game)[0];
+        assert!(matches!(c.drop, Drop::Chute | Drop::Appearing(_)));
+        assert_eq!(c.goods == Goods::Health(25), healthy);
+        assert!(matches!(game.text(), Some((Message::Crate { .. }, _))));
+        begin(&mut game);
+        let (body, c) = crates(&game)[0];
+        assert!(!body.moving() && c.drop == Drop::Plain, "{body:?}");
+        for _ in 0..8 {
+            until(&mut game, 4000, |g| g.active().is_none());
+            begin(&mut game);
+        }
+        assert_eq!(crates(&game).len(), 5);
+    }
+}
+
+#[test]
+fn no_crates_if_the_scheme_has_none() {
+    let scheme = Scheme { turn: 1, ..no_crates() };
+    let mut game = game_at(scheme, 3, &[&[200], &[1700]]);
+    for _ in 0..20 {
+        begin(&mut game);
+        until(&mut game, 400, |g| g.active().is_none());
+        assert!(crates(&game).is_empty());
+    }
+}
+
+fn no_crates() -> Scheme {
+    Scheme { weapon_crates: 0, health_crates: 0, utility_crates: 0, ..quick() }
+}
+
+/// Each on its own, walked to. The worm stands at 600.
+#[test]
+fn a_worm_takes_crates() {
+    let scheme = Scheme { stock: Stock::default(), ..no_crates() };
+    for goods in [Goods::Weapon { weapon: Weapon::BananaBomb, count: 2 }, Goods::Health(25)] {
+        let mut game = game_at(scheme.clone(), 0, &[&[600], &[1500]]);
+        game.world.spawn_crate([660 * ONE, 580 * ONE], goods);
+        let id = begin(&mut game);
+        let team = game.active().unwrap().team;
+        game.world.spawn_crate([1560 * ONE, 580 * ONE], goods);
+        until(&mut game, 200, |g| crates(g).iter().all(|(b, _)| !b.moving()));
+        for _ in 0..100 {
+            act(&mut game, Act::Right);
+            if crates(&game).len() == 1 {
+                break;
+            }
+        }
+        assert_eq!(crates(&game).len(), 1);
+        assert_eq!(game.active().map(|a| a.worm), Some(id));
+        game.tick(&[]);
+        match goods {
+            Goods::Weapon { weapon, count } => assert_eq!(game.teams[team].stock.of(weapon), count),
+            Goods::Health(more) => {
+                assert_eq!((worm(&game, id).health, worm(&game, id).shown), (HEALTH + more, HEALTH + more));
+                assert_eq!(game.teams[team].health(), HEALTH + more);
+            }
+        }
+        until(&mut game, 200, |g| matches!(g.text(), Some((Message::Took { .. }, _))));
+    }
+}
+
+/// Who is not at turn does not.
+#[test]
+fn only_who_was_told_something_takes_a_crate() {
+    let mut game = game_at(no_crates(), 0, &[&[600], &[1500]]);
+    begin(&mut game);
+    for x in [620, 1520] {
+        game.world.spawn_crate([x * ONE, 580 * ONE], Goods::Health(25));
+    }
+    for _ in 0..100 {
+        game.tick(&[]);
+    }
+    assert_eq!(crates(&game).len(), 2);
+    act(&mut game, Act::Left);
+    assert_eq!(crates(&game).len(), 1);
+}
+
+/// With four flames, and a sheep if that was in it.
+#[test]
+fn a_crate_bursts() {
+    for weapon in [Weapon::Mortar, Weapon::Sheep] {
+        let mut game = game_at(no_crates(), 0, &[&[200], &[1700]]);
+        begin(&mut game);
+        game.world.spawn_crate([900 * ONE, 580 * ONE], Goods::Weapon { weapon, count: 1 });
+        for _ in 0..100 {
+            game.tick(&[]);
+        }
+        let events = game.tick(&[Input::Explode { at: [930 * ONE, 590 * ONE], size: 20 }]);
+        assert!(events.iter().any(|e| matches!(e, Event::Explosion { size: 50, .. })), "{events:?}");
+        assert_eq!((crates(&game).len(), game.world.flames().len()), (0, 4));
+        assert_eq!(animal(&game).is_some(), weapon == Weapon::Sheep);
     }
 }

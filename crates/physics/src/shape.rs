@@ -5,6 +5,7 @@ use loader::img::Img;
 
 pub const MISSILE: usize = 2;
 pub const WORM: usize = 3;
+pub const CRATE: usize = 5;
 pub const DRUM: usize = 9;
 /// Holes, no bodies: an uppercut's (land shape 3), a drill's (2), a blowtorch's (6..=11): up, level, down to the left, then to the right.
 /// 0x4916f0.

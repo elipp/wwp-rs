@@ -704,3 +704,46 @@ fn a_missile_leaves_the_rope_as_the_worm_goes() {
     let [worm, missile] = [0, 1].map(|i| world.bodies()[i].speed);
     assert!((0..2).all(|k| (worm[k] - missile[k]).abs() < 0x100), "{worm:?} {missile:?}");
 }
+
+/// On a cliff 380 px high, the parachute chosen, jumps off to the right; until `done`.
+fn off_with_a_parachute(done: impl Fn(&World, u32) -> bool) -> (World, u32) {
+    let mut world = world(|x, y| y >= if x < 500 { 220 } else { 600 });
+    let id = world.spawn_worm(at(490, 200)).unwrap();
+    world.tick(&[Input::Select(id), act(id, Act::Choose(Weapon::Parachute))]);
+    // No fire where it stands.
+    world.tick(&[act(id, Act::Fire)]);
+    assert_eq!(worm(&world, id).state, State::Standing);
+    world.tick(&[act(id, Act::Jump)]);
+    until(&mut world, 200, |w| done(w, id));
+    (world, id)
+}
+
+#[test]
+fn the_parachute_opens_by_itself_and_lands_softly() {
+    let (mut world, id) = off_with_a_parachute(|w, id| worm(w, id).state == State::Gliding);
+    assert_eq!((worm(&world, id).anim.id, body(&world, id).layer), (0x12a, layer::WORM));
+    world.wind = 0x1000;
+    let x = body(&world, id).at[0];
+    for _ in 0..60 {
+        world.tick(&[]);
+    }
+    // Gravity against a fifth off a tick.
+    assert_eq!((worm(&world, id).anim.id, worm(&world, id).state), (0x12b, State::Gliding));
+    let [vx, vy] = body(&world, id).speed;
+    assert!((0xe000..0xf800).contains(&vy) && vx > 0x3000 && body(&world, id).at[0] > x, "{vx:#x} {vy:#x}");
+    world.tick(&[act(id, Act::Left)]);
+    assert!(body(&world, id).speed[0] < vx);
+    until(&mut world, 600, |w| worm(w, id).state == State::Landing);
+    assert_eq!(worm(&world, id).anim.id, 0x12c);
+    until(&mut world, 50, |w| worm(w, id).state == State::Standing);
+    assert_eq!((worm(&world, id).health, body(&world, id).wind, body(&world, id).air_drag), (HEALTH, 0, ONE));
+}
+
+#[test]
+fn the_parachute_opens_by_fire_in_a_jump_and_jump_lets_go() {
+    let (mut world, id) = off_with_a_parachute(|w, id| worm(w, id).state == State::Jumping);
+    world.tick(&[act(id, Act::Fire)]);
+    assert_eq!(worm(&world, id).state, State::Gliding);
+    world.tick(&[act(id, Act::Jump)]);
+    assert_eq!((worm(&world, id).state, body(&world, id).air_drag), (State::Falling, ONE));
+}

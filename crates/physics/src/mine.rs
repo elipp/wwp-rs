@@ -39,28 +39,8 @@ pub struct Mine {
     pub dud: bool,
 }
 
-/// Draws all of them before any comes again (`RandomList`, 0x4356f0).
-#[derive(Clone, Debug)]
-pub(crate) struct Bag {
-    left: Vec<bool>,
-    drawn: Vec<bool>,
-}
-
-impl Bag {
-    /// One in six. 0x42cb50.
-    pub(crate) fn duds() -> Self {
-        Self { left: vec![false, false, false, false, false, true], drawn: Vec::new() }
-    }
-
-    fn draw(&mut self, dice: u32) -> bool {
-        let one = self.left.swap_remove((dice & 0xffff) as usize % self.left.len());
-        self.drawn.push(one);
-        if self.left.is_empty() {
-            std::mem::swap(&mut self.left, &mut self.drawn);
-        }
-        one
-    }
-}
+/// One in six. 0x42cb50.
+pub(crate) const DUDS: [bool; 6] = [false, false, false, false, false, true];
 
 impl World {
     /// The map's: armed, on the ground below. `fuse`: ms.

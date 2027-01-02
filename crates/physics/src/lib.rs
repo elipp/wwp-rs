@@ -3,6 +3,7 @@
 
 pub mod anim;
 pub mod animal;
+mod bag;
 pub mod body;
 mod drill;
 pub mod drum;
@@ -16,6 +17,7 @@ pub mod mine;
 pub mod missile;
 pub mod rope;
 pub mod shape;
+pub mod supply;
 pub mod torch;
 pub mod turn;
 pub mod weapon;

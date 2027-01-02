@@ -87,6 +87,7 @@ impl World {
         match self.bodies[i].kind {
             Kind::Worm(_) => self.worm_is_shot(i, hit, damage, push),
             Kind::Drum(_) => self.drum_is_shot(i, hit, damage),
+            Kind::Crate(_) => self.crate_is_hit(i),
             _ => self.bodies[i].impulse(push),
         }
     }

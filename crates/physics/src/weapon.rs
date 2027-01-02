@@ -38,6 +38,7 @@ pub enum Weapon {
     BaseballBat = 35,
     NinjaRope = 37,
     Bungee = 38,
+    Parachute = 39,
     HolyHandGrenade = 43,
     PetrolBomb = 47,
     Skunk = 48,
@@ -226,6 +227,8 @@ pub enum Load {
     Rope,
     /// By itself, at an edge: `World::jump_bungee`. +0x30 = 7.
     Bungee,
+    /// Opens by itself in a fall, or by fire in a jump.
+    Parachute,
     // `melee`, row +0x2c = 4:
     /// At once. +0x30 = 2, 9.
     Blow(Blow),
@@ -316,7 +319,7 @@ impl Row {
 
     /// The worm takes it in its hand. 0x41e100, 0x419130.
     pub(crate) fn held(&self) -> bool {
-        !matches!(self.load, Load::Bungee)
+        !matches!(self.load, Load::Bungee | Load::Parachute)
     }
 
     /// The player's fuse counts.
@@ -661,6 +664,8 @@ const NINJA_ROPE: Row = Row {
 /// No animations: it is never in hand.
 const BUNGEE: Row = Row { load: Load::Bungee, lowest: 0, hand: Hand { aims: false, ..HAND }, ..NINJA_ROPE };
 
+const PARACHUTE: Row = Row { load: Load::Parachute, ..BUNGEE };
+
 const fn laid(load: Load, cries: bool, hold: u32) -> Row {
     Row {
         retreat: 5,
@@ -868,7 +873,7 @@ const BASEBALL_BAT: Row = Row {
 };
 
 impl Weapon {
-    pub const ALL: [Weapon; 27] = [
+    pub const ALL: [Weapon; 28] = [
         Weapon::Bazooka,
         Weapon::HomingMissile,
         Weapon::Mortar,
@@ -893,6 +898,7 @@ impl Weapon {
         Weapon::BaseballBat,
         Weapon::NinjaRope,
         Weapon::Bungee,
+        Weapon::Parachute,
         Weapon::HolyHandGrenade,
         Weapon::PetrolBomb,
         Weapon::Skunk,
@@ -931,9 +937,25 @@ impl Weapon {
                 | Sheep
                 | BaseballBat
                 | Bungee
+                | Parachute
                 | HolyHandGrenade
                 | Skunk
         )
+    }
+
+    /// In a crate: how likely, against the others, and how many. 0: never. +0x20, +0x24, by the scheme's.
+    pub(crate) fn supply(self) -> (i32, i32) {
+        use Weapon::*;
+        match self {
+            Bazooka | Shotgun | Handgun | Uzi | FirePunch | DragonBall | Prod => (0, 0),
+            // One of those that come apart from the others (0x458850), which are not ported otherwise.
+            SuicideBomber => (0, 0),
+            HomingPigeon | Minigun | HolyHandGrenade => (40, 1),
+            Grenade | ClusterBomb | BlowTorch | NinjaRope => (20, 3),
+            PetrolBomb => (20, 2),
+            HomingMissile | Mortar | BananaBomb | BattleAxe | Dynamite | Mine | Sheep | PneumaticDrill | BaseballBat | Bungee | Parachute
+            | Skunk => (20, 1),
+        }
     }
 
     pub fn row(self) -> &'static Row {
@@ -962,6 +984,7 @@ impl Weapon {
             Weapon::BaseballBat => &BASEBALL_BAT,
             Weapon::NinjaRope => &NINJA_ROPE,
             Weapon::Bungee => &BUNGEE,
+            Weapon::Parachute => &PARACHUTE,
             Weapon::HolyHandGrenade => &HOLY_HAND_GRENADE,
             Weapon::PetrolBomb => &PETROL_BOMB,
             Weapon::Skunk => &SKUNK,
@@ -1003,6 +1026,14 @@ impl Stock {
     pub(crate) fn spend(&mut self, weapon: Weapon) {
         let left = &mut self.0[Self::index(weapon)];
         *left -= (*left > 0) as i32;
+    }
+
+    /// 0x426640.
+    pub(crate) fn add(&mut self, weapon: Weapon, count: i32) {
+        let left = &mut self.0[Self::index(weapon)];
+        if *left >= 0 {
+            *left += count;
+        }
     }
 
     /// Of a row of the panel, by number. 0x451870.
@@ -1050,6 +1081,7 @@ impl Default for Stock {
             .with(Weapon::BaseballBat, 1)
             .with(Weapon::NinjaRope, 5)
             .with(Weapon::Bungee, 2)
+            .with(Weapon::Parachute, 2)
             .with(Weapon::HolyHandGrenade, 0)
             .with(Weapon::PetrolBomb, 2)
             .with(Weapon::Skunk, 1)

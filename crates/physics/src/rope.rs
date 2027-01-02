@@ -196,8 +196,11 @@ impl World {
             if time == 0 {
                 break;
             }
-            if self.swing(i, &mut time).is_some() {
-                self.reverse(i);
+            if let Some(other) = self.swing(i, &mut time) {
+                let layer = self.layer(other);
+                if !self.runs_into_crate(i, layer) {
+                    self.reverse(i);
+                }
             }
         }
         let body = &mut self.bodies[i];

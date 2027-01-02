@@ -5,6 +5,7 @@ use crate::fixed::{ONE, div, mul};
 use crate::mine::Mine;
 use crate::missile::Missile;
 use crate::rope::Rope;
+use crate::supply::Crate;
 use crate::worm::Worm;
 
 pub mod layer {
@@ -16,6 +17,7 @@ pub mod layer {
     /// On a rope, or just off it.
     pub const ROPED: u32 = 5;
     pub const MINE: u32 = 8;
+    pub const CRATE: u32 = 9;
     pub const GRAVE: u32 = 0xb;
     pub const MISSILE: u32 = 0xd;
     pub const DRUM: u32 = 0xf;
@@ -38,6 +40,7 @@ pub enum Kind {
     Missile(Missile),
     Mine(Mine),
     Drum(Drum),
+    Crate(Crate),
     Worm(Worm),
     Grave(Grave),
 }

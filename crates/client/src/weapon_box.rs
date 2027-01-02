@@ -7,7 +7,7 @@ use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use loader::img::Img;
 use physics::fixed::{ONE, mul};
 use physics::weapon::Weapon;
-use physics::worm::Worm;
+use physics::worm::{State, Worm};
 
 use crate::land_view::{Controls, Shown};
 use crate::play::Play;
@@ -72,7 +72,9 @@ impl Grow {
             (self.weapon, self.scale) = (weapon, 0);
         }
         if weapon.is_some() {
-            self.scale = ease(self.scale, ONE, 0x1999, 0x1999);
+            // Farther from it, not bigger.
+            let to = if worm.state == State::Gliding { 2 * ONE } else { ONE };
+            self.scale = ease(self.scale, to, 0x1999, 0x1999);
         }
     }
 }
@@ -124,7 +126,7 @@ pub fn draw(
     let away = Vec2::new(grow.facing as f32 / ONE as f32, 1.0) * AWAY * scale + Vec2::Y * UP;
     let at = play.place(body, time.overstep_fraction()).0 + away;
     // Even, so the center is between pixels.
-    let size = (mul(INNER, grow.scale) & !1) + 2;
+    let size = (mul(INNER, grow.scale.min(ONE)) & !1) + 2;
     transform.translation = ((at * controls.zoom).round() / controls.zoom).extend(Z);
     transform.scale = Vec2::splat(size as f32).extend(1.0);
     let border = linear([WHITE, GREY][ui::blink(world.ticks())]);

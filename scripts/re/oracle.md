@@ -34,6 +34,9 @@ Petrol bombs (`oracle.py petrol COUNT SEED`, `petrol.txt`, `PETROL`, test in `fl
 Bungees (`oracle.py bungees COUNT SEED`, `bungees.txt`, `BUNGEES`, test in `rope.rs`): who takes one, springing, swinging, bends, hits, keys, until in water. Seeds 1
 (60), 2..7 (125 each): no mismatch. Not checked: the walk before it, state changes, animation, letting go.
 
+Crates (`oracle.py crates COUNT SEED`, `crates.txt`, `CRATES`, test in `supply.rs`): place search among bodies and dug-out holes, coming down, lying, blasts,
+water. Seeds 1 (50), 2..5 (80 each): no mismatch. Not checked: whether and which one comes, the burst itself, who takes it.
+
 Gas (`oracle.py gas COUNT SEED`, `gas.txt`, `GAS`, test in `gas.rs`): a suicide bomber's end, its 20 clouds' way and life, whom they touch and when, among
 bodies that don't move. Seeds 1 (20), 2, 3 (60 each): no mismatch. The blast's push on a body at rest (0x40a2d0; needs game+0x600 = 1): 14 places by hand, the
 same. Not checked: how a worm slides after it, the comments' randoms.

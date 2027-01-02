@@ -22,6 +22,7 @@ use physics::flame::Flame;
 use physics::gas::Gas;
 use physics::melee::Ball;
 use physics::shape::{self, Shape};
+use physics::supply::{Drop, Goods};
 use physics::torch::BURN;
 use physics::turn::{Game, Scheme};
 use physics::weapon::{Faces, Stock, Weapon};
@@ -53,6 +54,8 @@ const SPARKS: [usize; 4] = [0x84, 0x83, 0x82, 0x81];
 const MOST_SMOKE: usize = 48;
 /// By heat.
 const DRUMS: usize = 0x77;
+/// Lying, by parachute, appearing: of a weapon, of health. 0x40c7c0.
+const CRATES: [usize; 3] = [0x69, 0x6c, 0x74];
 /// Small to big; 0x4404d0.
 const CLOUDS: [usize; 3] = [0x272, 0x273, 0x274];
 const DOOM: usize = 0x73;
@@ -105,6 +108,7 @@ const SUNK_SKUNK: usize = 43;
 const SUNK_PIGEON: usize = 46;
 const SUNK_HOMING: [usize; 2] = [54, 55];
 const SUNK_DRUM: usize = 19;
+const SUNK_CRATE: usize = 14;
 const SUNK_GRAVE: usize = 5;
 const GRAVES: usize = 6;
 /// Top left of the fuse's, from the body: the center is at (-18, 18).
@@ -145,14 +149,16 @@ const MINE_CLEAR: i32 = 80;
 const PUFF: i32 = 0x147a;
 /// Before `poison`'s.
 const MISSILE_Z: f32 = 1.95;
+/// Before worms, behind their labels. Order 0xd0000 + 2 * slot.
+const CRATE_Z: f32 = 1.3;
 /// Dots at full power.
 const DOTS: i32 = 16;
 /// Ids of three sprites: level, uphill, downhill. 0x416090.
-const LEANING: [u32; 69] = [
+const LEANING: [u32; 70] = [
     0x94, 0xbe, 0x139, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x148, 0x14b, 0x14e, 0x151, 0x1b7, 0x1c0, 0x1c6, 0x1f4, 0x1f7, 0x200,
     0x203, 0x20d, 0x219, 0x21f, 0x22b, 0x22e, 0x231, 0x23a, 0x23d, 0x240, 0x243, 0x246, 0x249, 0x24c, 0x24f, 0x252, 0x255, 0x258, 0x25b,
     0x1ee, 0x1f1, 0x225, 0x228, 0x15a, 0x190, 0x123, 0x127, 0x154, 0x176, 0x179, 0x17c, 0x183, 0x186, 0x189, 0x18d, 0x199,
-    0x19c, 0x19f, 0x1a2, 0x1a5, 0x1ba, 0x1bd, 0x213, 0x216, 0x9a, 0x13c, 0x172,
+    0x19c, 0x19f, 0x1a2, 0x1a5, 0x1ba, 0x1bd, 0x213, 0x216, 0x9a, 0x13c, 0x172, 0x12c,
 ];
 const WALK: u32 = 0x94;
 const FLY: u32 = 0xa0;
@@ -292,6 +298,8 @@ pub struct Art {
     /// As `DRUMS`; in water.
     drums: Vec<Reel>,
     sunk_drum: Reel,
+    /// As `CRATES`, in water; each of a weapon, of health.
+    crates: [[Reel; 2]; 4],
     /// Small to big.
     bubbles: Vec<Reel>,
     /// As `FIRES`, `SPARKS`. In one sheet with `smoke`, `fizzle`, `scorched`.
@@ -799,6 +807,10 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     let mines = MINES.map(|i| Reel::new(&files.main, i, images));
     let strikes = STRIKES.map(|id| Reel::new(&files.main, id - 2, images));
     let [rising, ball] = [RISING, BALL].map(|i| Reel::new(&files.main, i, images));
+    let crates = CRATES.map(|from| [0, 1].map(|n| Reel::new(&files.main, from + n, images)));
+    let sunk_crates = [0, 1].map(|n| Reel::new(&files.water, SUNK_CRATE + n, images));
+    let [lying, chute, appearing] = crates;
+    let crates = [lying, chute, appearing, sunk_crates];
     let sunk_drum = Reel::new(&files.water, SUNK_DRUM, images);
     let bubbles = Reel::sheet(&files.water, &[0, 1, 2, 3].map(|n| BUBBLE + n), images);
     let burning: Vec<usize> = [FIZZLE, SCORCHED].into_iter().chain(FIRES).chain(SPARKS).chain(SMOKE..SMOKE + 3).collect();
@@ -830,6 +842,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         mines,
         drums,
         sunk_drum,
+        crates,
         bubbles,
         fires,
         sparks,
@@ -910,6 +923,9 @@ fn aim(
     if keys.just_pressed(KeyCode::KeyE) {
         play.inputs.push(Input::Explode { at: center, size: controls.size });
     }
+    if keys.just_pressed(KeyCode::KeyC) {
+        play.inputs.push(Input::Crate);
+    }
     let told = (chosen, target.picked.take().map(to_game));
     command(&keys, center, &arm, told, panel.takes_input || target.takes_input, &shown.game, &mut play);
 }
@@ -933,6 +949,10 @@ fn command(
     {
         play.inputs.push(Input::Select(id));
     }
+    // 0x452e20.
+    if !busy && keys.just_pressed(KeyCode::Space) {
+        play.inputs.push(Input::Hurry);
+    }
     let mut acts = Vec::new();
     if let Some(weapon) = chosen {
         acts.push(Act::Choose(weapon));
@@ -945,10 +965,10 @@ fn command(
     if keys.just_pressed(KeyCode::KeyG) {
         acts.push(Act::Bounce(arm.bounce));
     }
-    // On the rope Space and Enter are swapped. 0x451510.
+    // On the rope or under the parachute Space and Enter are swapped. 0x451510.
     let active = game.active().map(|a| a.worm);
     let worm = game.world.bodies().iter().find(|b| Some(b.id) == active).and_then(Body::worm);
-    let hangs = worm.is_some_and(|w| w.state.roped());
+    let hangs = worm.is_some_and(|w| w.state.hangs());
     if !busy && keys.just_pressed(KeyCode::Enter) {
         if hangs {
             acts.extend([Act::Fire, Act::Release]);
@@ -1380,6 +1400,15 @@ pub fn sync(
                 let reel = if body.in_water { &art.sunk_drum } else { &art.drums[hot] };
                 (reel.at(ticks % 50 * ONE / 50), false, None)
             }
+            Kind::Crate(c) => {
+                let (n, phase) = match c.drop {
+                    Drop::Plain | Drop::Bursts => (0, c.phase),
+                    Drop::Chute => (1, c.phase),
+                    Drop::Appearing(shown) => (2, ONE - shown & 0xffff),
+                    Drop::Sunk => (3, c.phase),
+                };
+                (art.crates[n][matches!(c.goods, Goods::Health(_)) as usize].at(phase), false, None)
+            }
             Kind::Plain => (None, false, None),
         };
         let (image, offset, size) =
@@ -1396,6 +1425,7 @@ pub fn sync(
             Kind::Drum(_) => 0.85,
             // Before worms and gas. Order 0x70000 + 2 * slot.
             Kind::Missile(_) => MISSILE_Z,
+            Kind::Crate(_) => CRATE_Z,
             _ => 1.0,
         };
         (image, flip, Transform::from_translation((drawn + offset).extend(z)), drawn + offset - at, size)
@@ -2391,8 +2421,33 @@ mod tests {
         }
         key(app, window, KeyCode::KeyR);
         app.update();
-        assert!(!game(app).ended() && physics(app).bodies().len() == BODIES);
+        assert!(!game(app).ended() && of_the_map(app) == BODIES);
         assert_synced(app);
+    }
+
+    /// Without a crate, which may come before the first turn.
+    fn of_the_map(app: &App) -> usize {
+        physics(app).bodies().iter().filter(|b| !matches!(b.kind, Kind::Crate(_))).count()
+    }
+
+    /// A crate is drawn while it comes down and lies, and is gone once taken.
+    #[test]
+    fn needs_game_crates_are_shown() {
+        let Some((mut app, _)) = app() else { return };
+        let app = &mut app;
+        while game(app).active().is_none() {
+            app.update();
+        }
+        let worm = selected(app).clone();
+        for (up, goods) in [(300, Goods::Health(25)), (10, Goods::Weapon { weapon: Weapon::Sheep, count: 1 })] {
+            let at = [worm.at[0], worm.at[1] - up * ONE];
+            let id = app.world_mut().resource_mut::<Shown>().game.world.spawn_crate(at, goods);
+            updates(app, 3);
+            let mut looks = app.world_mut().query::<&Looks>();
+            let looks = looks.iter(app.world()).find(|l| l.body == id).unwrap();
+            assert!(looks.size.x > 10.0 && looks.size.y > 10.0, "{:?}", looks.size);
+            assert_synced(app);
+        }
     }
 
     /// Every map has room for them.
@@ -2401,7 +2456,7 @@ mod tests {
         let Some((mut app, window)) = app() else { return };
         for map in 0..62 {
             let bodies = physics(&app).bodies();
-            assert_eq!(bodies.len(), BODIES, "{map}");
+            assert_eq!(of_the_map(&app), BODIES, "{map}");
             assert!(bodies.iter().filter_map(Body::worm).all(|w| w.state != State::Falling), "{map}");
             key(&mut app, window, KeyCode::KeyN);
             app.update();
@@ -2435,7 +2490,7 @@ mod tests {
         click(app, MouseButton::Right);
         assert_eq!((panel(app), hidden(app)), ((true, Some(Weapon::Bazooka)), false));
         let weapons = app.world().resource::<Panel>().weapons();
-        assert_eq!(weapons.iter().map(Vec::len).collect::<Vec<_>>(), [4, 4, 4, 4, 3, 3, 2, 1, 2]);
+        assert_eq!(weapons.iter().map(Vec::len).collect::<Vec<_>>(), [4, 4, 4, 4, 3, 3, 3, 1, 2]);
 
         // One cell with each press, not past the last row.
         for (code, weapon) in [

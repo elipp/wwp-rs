@@ -1,4 +1,4 @@
-//! `Task_Worm` (0x4191a0, update 0x41a3f0). Offsets are the original's. No tools but the rope (`rope`).
+//! `Task_Worm` (0x4191a0, update 0x41a3f0). Offsets are the original's. Tools: the rope, the bungee (`rope`), the parachute.
 //! Not all logic randoms are taken: idle fidgets (0x417500) and blood (0x415d30) are missing.
 
 use crate::anim::Queue;
@@ -42,6 +42,10 @@ const COCKED: i32 = 25;
 const AHEAD: i32 = 0xcccc;
 /// Ticks it stands still before it raises the weapon.
 const IDLE: i32 = 24;
+/// Under the parachute. 0x417bd0.
+const CHUTE_DRAG: i32 = 0xcccc;
+/// Percent of the wind. Row +0x34.
+const CHUTE_WIND: i32 = 100;
 /// Of a floating damage number, a tick.
 const FLOAT: i32 = 0x395;
 /// Of a dying worm's blast.
@@ -66,6 +70,8 @@ mod anim {
     pub const CROUCH: u32 = 0x118;
     pub const LAND: u32 = 0x11b;
     pub const LAND_HARD: u32 = 0x11e;
+    /// Opening, open, landing with it. 0x41df50.
+    pub const PARACHUTE: [u32; 3] = [0x12a, 0x12b, 0x12c];
     pub const TURN_OVER: u32 = 0x121;
     pub const BACKFLIP: u32 = 0x122;
     pub const STUCK: [u32; 2] = [0x12f, 0x130];
@@ -110,6 +116,8 @@ pub enum State {
     Hanging = 0x18,
     /// On the bungee.
     Bouncing = 0x19,
+    /// Under the parachute.
+    Gliding = 0x1a,
     Falling = 0x1b,
     Sliding = 0x1c,
     Tumbling = 0x1d,
@@ -123,7 +131,7 @@ impl State {
     fn layer(self) -> u32 {
         use State::*;
         match self {
-            Standing | Walking | Aiming | Crouching | Landing => layer::WORM,
+            Standing | Walking | Aiming | Crouching | Landing | Gliding => layer::WORM,
             Jumping => layer::JUMPER,
             LetGo | Hanging | Bouncing => layer::ROPED,
             _ => layer::BUSY_WORM,
@@ -141,9 +149,14 @@ impl State {
         matches!(self, Charging | Firing | Thrown | Done | Uppercut | Drilling | Roping | Torching | Chopping | Bursting)
     }
 
-    /// On the rope or the bungee; Space and Enter are swapped. 0x4594e0.
+    /// On the rope or the bungee.
     pub fn roped(self) -> bool {
         matches!(self, State::Hanging | State::Bouncing)
+    }
+
+    /// Hangs: Space and Enter are swapped, weapons are let fall. 0x4594e0.
+    pub fn hangs(self) -> bool {
+        self.roped() || self == State::Gliding
     }
 
     /// Ends its turn. 0x458960.
@@ -278,6 +291,8 @@ pub struct Worm {
     smoke: i32,
     pub hook: Hook,
     pub(crate) bungee: Bungee,
+    /// Takes crates: once it was told something in its turn. +0x160.
+    pub(crate) takes: bool,
     /// +0x1a4, and whether it is to be measured: +0x1a8.
     slope: i32,
     pub(crate) measure: bool,
@@ -294,9 +309,9 @@ impl Worm {
         self.sets() && self.used == 0 && !self.hook.flying
     }
 
-    /// In a box beside it: on the rope any, while it can be used; aiming, what is not seen in its hand. 0x415330.
+    /// In a box beside it: on the rope or under the parachute any, while it can be used; aiming, what is not seen in its hand. 0x415330.
     pub fn shows_weapon(&self) -> bool {
-        self.armed && (self.state.roped() || self.state == State::Aiming && self.weapon == Weapon::SuicideBomber)
+        self.armed && (self.state.hangs() || self.state == State::Aiming && self.weapon == Weapon::SuicideBomber)
     }
 
     /// At its aim, which the rope has a lowest one for. 0x41dbe0, 0x423100.
@@ -309,6 +324,11 @@ impl Worm {
     pub fn direction(&self, aim: i32) -> [i32; 2] {
         let angle = if self.facing < 0 { 2 * ONE - aim } else { aim } / 2;
         [sin(angle), cos(angle)]
+    }
+
+    /// By a health crate. 0x41b310, case 8.
+    pub(crate) fn cure(&mut self) {
+        (self.sick, self.sickened) = (0, false);
     }
 
     /// Not below 0.
@@ -489,6 +509,7 @@ impl World {
             smoke: 0,
             hook: Hook::default(),
             bungee: Bungee::default(),
+            takes: false,
             slope: 0,
             measure: true,
         };
@@ -535,6 +556,10 @@ impl World {
             self.bodies[i].slides = to != State::Jumping;
         }
         self.set_layer(i, to.layer());
+        if (from == State::Gliding) != (to == State::Gliding) {
+            let body = &mut self.bodies[i];
+            (body.wind, body.air_drag) = if to == State::Gliding { (CHUTE_WIND * ONE / 100, CHUTE_DRAG) } else { (0, ONE) };
+        }
         // Up through those that stand.
         if to == State::Uppercut {
             self.bodies[i].collides &= !(1 << layer::WORM);
@@ -567,6 +592,7 @@ impl World {
         }
         let worm = self.worm(i);
         worm.state = to;
+        worm.takes &= worm.selected || matches!(to, State::Crouching | State::Jumping | State::Landing | State::Falling);
         let Queue { id: before, phase, .. } = worm.anim;
         if !matches!(to, State::Standing | State::Aiming | State::Charging | State::Firing | State::Thrown | State::Done) {
             worm.anim.clear();
@@ -670,6 +696,7 @@ impl World {
                 worm.measure = true;
                 worm.anim.push(match vy {
                     _ if before == anim::BALL_JUMP[0] => anim::BALL_JUMP[1],
+                    _ if from == State::Gliding => anim::PARACHUTE[2],
                     ..0x60000 => anim::LAND,
                     _ => anim::LAND_HARD,
                 });
@@ -687,6 +714,7 @@ impl World {
                 worm.hook.hold();
                 worm.anim.push(anim::BOUNCE);
             }
+            State::Gliding => anim::PARACHUTE[..2].iter().for_each(|&id| worm.anim.push(id)),
             State::Falling => worm.anim.push(anim::FALL),
             State::Sliding => worm.anim.push(anim::SLIDE),
             State::Tumbling | State::LetGo => worm.anim.push(anim::TUMBLE),
@@ -732,7 +760,7 @@ impl World {
             // 0x38, 0x2c.
             if !worm.selected && (worm.state.acting() || worm.state == State::Aiming) {
                 self.set_state(i, State::Standing);
-            } else if !worm.selected && worm.state.roped() {
+            } else if !worm.selected && worm.state.hangs() {
                 let moving = self.bodies[i].moving();
                 self.set_state(i, if moving { State::Tumbling } else { State::Standing });
             }
@@ -743,7 +771,7 @@ impl World {
     pub(crate) fn set_control(&mut self, id: u32, control: bool) {
         let Some(i) = self.find(id).filter(|&i| self.bodies[i].worm().is_some()) else { return };
         self.worm(i).control = control;
-        if !control && self.worm(i).state.roped() {
+        if !control && self.worm(i).state.hangs() {
             self.set_state(i, State::Falling);
         }
     }
@@ -774,12 +802,14 @@ impl World {
     /// 0x41b310.
     pub(crate) fn act(&mut self, id: u32, act: Act) {
         let Some(i) = self.find(id).filter(|&i| self.bodies[i].worm().is_some()) else { return };
-        let shots = self.line.shots;
+        let (shots, fall_damage) = (self.line.shots, self.fall_damage);
         let worm = self.worm(i);
         if !matches!(act, Act::Up | Act::Down | Act::Release) {
             worm.idle = 0;
         }
         let state = worm.state;
+        // Message 0x48.
+        worm.takes |= !matches!(act, Act::Place(_));
         match act {
             Act::Left => worm.held[0] = true,
             Act::Right => worm.held[1] = true,
@@ -802,6 +832,11 @@ impl World {
                 self.bodies[i].impulse([0, rate]);
                 self.set_state(i, State::LetGo);
             }
+            Act::Jump if state == State::Gliding => {
+                let moving = self.bodies[i].moving();
+                self.worm(i).fall_damage = fall_damage;
+                self.set_state(i, if moving { State::Falling } else { State::Standing });
+            }
             Act::Jump | Act::JumpUp => {
                 if state.ready() {
                     worm.jump = if act == Act::Jump { Jump::Forward } else { Jump::Up };
@@ -814,18 +849,20 @@ impl World {
                 let laid = worm.weapon.row().laid() && worm.armed;
                 let melee = worm.weapon.row().melee();
                 let drill = matches!(worm.weapon.row().load, Load::Drill { .. }) && worm.armed;
+                let jumps = matches!(state, State::Crouching | State::Jumping | State::Landing | State::Falling);
+                let in_air = jumps || state.hangs();
                 match state {
                     State::Torching | State::Drilling => {
                         self.set_state(i, State::Standing);
                         return;
                     }
                     // 0x422e00. On the rope, too: 0x423260.
-                    State::Hanging | State::Bouncing | State::Crouching | State::Jumping | State::Landing | State::Falling if drill => {
+                    _ if in_air && drill => {
                         worm.used += 1;
                         self.fire(i);
                         return;
                     }
-                    State::Hanging | State::Bouncing | State::Crouching | State::Jumping | State::Landing | State::Falling if laid => {
+                    _ if in_air && laid => {
                         // 0x422d20.
                         worm.power = worm.weapon.row().power.unwrap_or(0) * ONE / 100;
                         worm.armed = false;
@@ -833,7 +870,7 @@ impl World {
                         self.shot = true;
                         return;
                     }
-                    State::Hanging | State::Bouncing => {
+                    _ if state.hangs() => {
                         self.drop_missile(i);
                         return;
                     }
@@ -844,7 +881,7 @@ impl World {
                         return;
                     }
                     // 0x422e00.
-                    State::Crouching | State::Jumping | State::Landing | State::Falling if melee => {
+                    _ if jumps && melee => {
                         if !worm.armed {
                             return;
                         }
@@ -867,7 +904,9 @@ impl World {
                         return;
                     }
                     // 0x423100.
-                    State::Crouching | State::Jumping | State::Landing | State::Falling => {
+                    _ if jumps => {
+                        self.open_parachute(i);
+                        let worm = self.worm(i);
                         if rope && !worm.hook.flying && !worm.hook.used {
                             worm.shoot_rope(shots);
                         }
@@ -973,7 +1012,11 @@ impl World {
                 self.set_state(i, State::Aiming);
             }
         }
+        self.collect(i);
         let worm = self.worm(i);
+        if (!worm.selected && worm.state == State::Standing) || worm.damage != 0 {
+            worm.takes = false;
+        }
         worm.anim.advance();
         worm.quiet = (worm.quiet - 1).max(0);
         if y >> 16 >= depth {
@@ -995,7 +1038,7 @@ impl World {
         let worm = self.worm(i);
         if matches!(worm.state, State::Uppercut | State::Jumping | State::Falling | State::Sliding) {
             worm.fall_damage = fall_damage;
-            if vy >= FAST_FALL {
+            if vy >= FAST_FALL && !self.open_parachute(i) {
                 self.set_state(i, State::Tumbling);
             }
         }
@@ -1006,6 +1049,7 @@ impl World {
         match self.worm(i).state {
             State::Hanging | State::Bouncing | State::Uppercut | State::Drilling | State::Bursting => {}
             State::LetGo
+            | State::Gliding
             | State::Jumping
             | State::Falling
             | State::Sliding
@@ -1053,6 +1097,13 @@ impl World {
         let state = worm.state;
         if state.roped() {
             self.pull(i, held);
+            return;
+        }
+        if state == State::Gliding {
+            // 0x416d40.
+            let by = self.gravity / 2;
+            let way = |back: bool, on: bool| (on as i32 - back as i32) * by;
+            self.bodies[i].impulse([way(left, right), way(up, down)]);
             return;
         }
         if left != right {
@@ -1282,6 +1333,12 @@ impl World {
                     self.set_state(i, State::Standing);
                 }
             }
+            // 0x41df90.
+            State::Gliding => {
+                if !worm.selected || !worm.control {
+                    self.set_state(i, State::Standing);
+                }
+            }
             State::Flying => worm.face(vx),
             State::Walking | State::Aiming | State::Falling | State::Dying | State::Drowning => {}
         }
@@ -1304,7 +1361,7 @@ impl World {
             Load::Chop(_) => return self.set_state(i, State::Chopping),
             Load::Bomber { .. } => return self.set_state(i, State::Bursting),
             Load::Ball(ball) => return self.throw_ball(i, ball),
-            Load::Missile(_) | Load::Gun(_) | Load::Mine | Load::Rope | Load::Bungee => {}
+            Load::Missile(_) | Load::Gun(_) | Load::Mine | Load::Rope | Load::Bungee | Load::Parachute => {}
         }
         // For the guns' spread.
         let dice = self.random();
@@ -1320,6 +1377,17 @@ impl World {
         let missile = thrown(weapon, start, direction, worm.power, worm.fuse, worm.bounce, Some(worm.team));
         let missile = aimed(missile, worm.target.unwrap_or(at));
         self.launch(missile, Some(self.bodies[i].id));
+    }
+
+    /// If it is chosen; `false`: not. The turn goes on. 0x4230c0, 0x422c40.
+    fn open_parachute(&mut self, i: usize) -> bool {
+        let worm = self.worm(i);
+        if worm.weapon != Weapon::Parachute || !worm.selected || !worm.control || !worm.armed {
+            return false;
+        }
+        self.set_state(i, State::Gliding);
+        self.fired = Some(Weapon::Parachute);
+        true
     }
 
     /// 0x421f20 with row +0x2c = 2.
@@ -1392,11 +1460,27 @@ impl World {
         (steps != 0).then(|| sum / steps)
     }
 
+    /// What is in reach, if it may. Of 0x41a3f0.
+    fn collect(&mut self, i: usize) -> bool {
+        let at = self.bodies[i].at;
+        let worm = self.worm(i);
+        let team = worm.team;
+        worm.takes && self.take_crate(at, team, Some(i))
+    }
+
+    /// It takes it: no hit.
+    pub(crate) fn runs_into_crate(&mut self, i: usize, layer: u32) -> bool {
+        layer == layer::CRATE && self.collect(i)
+    }
+
     /// Worm `i` ran into `other`. vf11, 0x419d90.
     pub(crate) fn worm_hits(&mut self, i: usize, other: Other, side: Side) {
         let Body { at: [x, y], speed: [vx, vy], .. } = self.bodies[i];
         let (ax, ay) = (vx.abs(), vy.abs());
         let layer = self.layer(other);
+        if self.runs_into_crate(i, layer) {
+            return;
+        }
         let worm = self.worm(i);
         worm.hook.drop();
         if worm.state == State::LetGo {
@@ -1404,7 +1488,7 @@ impl World {
         }
         let worm = self.worm(i);
         match worm.state {
-            State::Uppercut | State::Jumping | State::Falling => {
+            State::Uppercut | State::Jumping | State::Falling | State::Gliding => {
                 if side == Side::Up {
                     if worm.state != State::Jumping || layer != layer::WORM {
                         self.bodies[i].speed = [0, 0];

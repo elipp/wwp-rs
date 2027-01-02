@@ -2,14 +2,16 @@
 
 use land::{Land, Rect};
 
+use crate::bag::Bag;
 use crate::body::{Body, Grave, Kind, POINT, Side, WATER, layer, travel};
 use crate::fixed::{ONE, div, mul, normalize, random};
 use crate::flame::Flame;
 use crate::gas::Gas;
 use crate::melee::Ball;
-use crate::mine::Bag;
+use crate::mine::DUDS;
 use crate::missile::Throw;
 use crate::shape::{MISSILE, Shape};
+use crate::supply::Taken;
 use crate::weapon::{LINE, Line, Weapon};
 use crate::worm::{Act, FALL_DAMAGE, State};
 
@@ -33,8 +35,12 @@ pub enum Input {
     Select(u32),
     /// Fire, while the team has a missile that it sets off; `None`: those from nowhere. Message 0x2d.
     SetOff(Option<usize>),
+    /// Crates in the air lose their parachutes; `Game`: only while one comes. Message 0x18.
+    Hurry,
     /// Not in the game.
     Explode { at: [i32; 2], size: i32 },
+    /// Not in the game: one comes now, whatever the scheme. Only `Game` takes it.
+    Crate,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,7 +145,9 @@ pub struct World {
     /// Some of the map's mines are; the scheme's.
     pub duds: bool,
     /// game + 0x121c.
-    pub(crate) dud_bag: Bag,
+    pub(crate) dud_bag: Bag<bool>,
+    /// Whether a sheep out of a crate goes left. game + 0x1548.
+    pub(crate) sheep_bag: Bag<bool>,
     /// The ninja rope's; the scheme's.
     pub(crate) line: Line,
     /// 0: all is at rest. +0x5e8.
@@ -152,6 +160,8 @@ pub struct World {
     pub(crate) fired: Option<Weapon>,
     /// Worms the gas got in this tick, and the comment: index below `gas::COMMENTS`.
     pub(crate) sickened: Vec<(u32, usize)>,
+    /// Crates, in this tick.
+    pub(crate) taken: Vec<Taken>,
     pub gravity: i32,
     pub wind: i32,
     tick: i32,
@@ -179,13 +189,15 @@ impl World {
             fall_damage: FALL_DAMAGE,
             charge_all: false,
             duds: true,
-            dud_bag: Bag::duds(),
+            dud_bag: Bag::new(DUDS.to_vec()),
+            sheep_bag: Bag::new(vec![false, true]),
             line: LINE,
             busy: 0,
             shot: false,
             held: None,
             fired: None,
             sickened: Vec::new(),
+            taken: Vec::new(),
             gravity: GRAVITY,
             wind: 0,
             tick: 0,
@@ -336,6 +348,8 @@ impl World {
                 &Input::Worm { id, act } => self.act(id, act),
                 &Input::Select(id) => self.select(id),
                 &Input::SetOff(team) => self.set_off(team),
+                Input::Hurry => self.hurry_crates(),
+                Input::Crate => {}
                 &Input::Explode { at, size } => self.explode(at, size, 100),
             }
         }
@@ -347,6 +361,7 @@ impl World {
                 Kind::Missile(_) => self.update_missile(i),
                 Kind::Mine(_) => self.update_mine(i),
                 Kind::Drum(_) => self.update_drum(i),
+                Kind::Crate(_) => self.update_crate(i),
                 _ => {}
             }
             i += 1;
@@ -558,7 +573,7 @@ impl World {
             let dealt = match self.bodies[j].kind {
                 Kind::Worm(_) => self.worm_is_hit(j, i, side),
                 // As land. vf10, 0x40e200.
-                Kind::Drum(_) => false,
+                Kind::Drum(_) | Kind::Crate(_) => false,
                 _ => self.share(j, i, side),
             };
             if dealt {
@@ -722,6 +737,10 @@ impl World {
                 }
                 if let Kind::Drum(drum) = &mut body.kind {
                     drum.burst = true;
+                }
+                if let Kind::Crate(_) = body.kind {
+                    self.crate_is_hit(i);
+                    continue;
                 }
                 body.damage += damage;
                 if body.worm().is_some() {
