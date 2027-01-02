@@ -631,6 +631,53 @@ fn a_jumping_worm_shoots_the_rope_and_a_miss_changes_nothing() {
     until(&mut world, 200, |w| worm(w, id).state == State::Standing);
 }
 
+/// On a cliff `deep` px high, the bungee chosen, walked off to the right.
+fn off_a_cliff(deep: i32) -> (World, u32) {
+    let mut world = world(move |x, y| y >= 300 + if x < 500 { 0 } else { deep });
+    let id = world.spawn_worm(at(480, 280)).unwrap();
+    world.tick(&[Input::Select(id), act(id, Act::Choose(Weapon::Bungee))]);
+    // Never in hand, and no fire.
+    for k in 0..60 {
+        let fire = act(id, Act::Fire);
+        world.tick(if k == 40 { std::slice::from_ref(&fire) } else { &[] });
+        assert_eq!((worm(&world, id).state, worm(&world, id).anim.id), (State::Standing, 0xc4));
+    }
+    for _ in 0..200 {
+        world.tick(&[act(id, Act::Right)]);
+        if !matches!(worm(&world, id).state, State::Standing | State::Walking) {
+            break;
+        }
+    }
+    (world, id)
+}
+
+#[test]
+fn the_bungee_springs_off_a_cliff() {
+    let (mut world, id) = off_a_cliff(250);
+    assert_eq!((worm(&world, id).state, worm(&world, id).anim.id), (State::Bouncing, 0x9d));
+    assert_eq!(body(&world, id).layer, layer::ROPED);
+    let anchor = body(&world, id).rope.as_ref().unwrap().anchor[1] >> 16;
+    let mut lowest = 0;
+    for _ in 0..1500 {
+        world.tick(&[]);
+        lowest = lowest.max((body(&world, id).at[1] >> 16) - anchor);
+        assert_eq!((worm(&world, id).state, worm(&world, id).health), (State::Bouncing, HEALTH));
+    }
+    // 7 / 8 of some 250 px, less 50: below it first, then to rest there.
+    let rests = (body(&world, id).at[1] >> 16) - anchor;
+    assert!((150..180).contains(&rests) && lowest > rests, "{rests} {lowest}");
+    world.tick(&[act(id, Act::Jump)]);
+    assert_eq!((worm(&world, id).state, body(&world, id).rope.is_none()), (State::LetGo, true));
+    until(&mut world, 400, |w| worm(w, id).state == State::Standing);
+}
+
+#[test]
+fn a_shallow_drop_needs_no_bungee() {
+    let (mut world, id) = off_a_cliff(100);
+    assert_eq!((worm(&world, id).state, body(&world, id).rope.is_none()), (State::Falling, true));
+    until(&mut world, 200, |w| worm(w, id).state == State::Standing);
+}
+
 #[test]
 fn a_blast_at_the_rope_cuts_it() {
     let (mut world, id) = hanging(500);

@@ -1,7 +1,7 @@
 //! The ninja rope: a chain of straight joints that bends round land, not a spring. `GameCollisionTask` vf45..vf48 and the
-//! swing 0x4077f0, 0x4083a0; the worm's side 0x41d850, 0x41d8e0, 0x416da0.
+//! swing 0x4077f0, 0x4083a0; the worm's side 0x41d850, 0x41d8e0, 0x416da0. The bungee: the same chain, its length springs.
 
-use crate::body::Body;
+use crate::body::{Body, layer};
 use crate::fixed::{ONE, atan2, cos, div, mul, normalize, sin};
 use crate::missile::{aimed, thrown};
 use crate::weapon::Weapon;
@@ -22,6 +22,20 @@ const TRIES: i32 = 10;
 const REVERSE: i32 = 0x9999;
 /// This near to straight up it is held back going further. +0x80, 0x41dd90.
 const STEEP: i32 = 0x3ae1;
+/// The bungee's: all but straight down. 0x41ddf0.
+const BUNGEE_STEEP: i32 = 0x75c2;
+/// 0x417bd0.
+const BUNGEE_DRAG: i32 = 0xfeb8;
+/// Px it starts below its anchor. 0x422b60.
+const BUNGEE_START: i32 = 12 * ONE;
+/// The drop is measured in steps of it, up to `DEEPEST`. 0x422fa0.
+const PROBE: i32 = 6 * ONE;
+const DEEPEST: i32 = 420 * ONE;
+/// A fall gets this fast in the shallowest drop it is for. 0x4191a0.
+const TOO_FAST: i32 = 8 * ONE;
+/// Most its length changes, a tick, and what up or down adds to that.
+const SPRING: i32 = 4 * ONE;
+const TUG: i32 = 0xccc;
 /// Px a tick, of the shot and of reeling.
 pub const SHOT: i32 = 20;
 const REEL: i32 = 4 * ONE;
@@ -44,6 +58,8 @@ pub struct Rope {
     pub(crate) length: i32,
     /// On the speed, a tick. +0x78.
     drag: i32,
+    /// See `STEEP`. +0x80.
+    steep: i32,
     /// `length` / 8 px + 1 of them. +0xd8, +0xf4.
     pub(crate) joints: Vec<Joint>,
 }
@@ -68,6 +84,15 @@ impl Rope {
     fn angle(&self) -> i32 {
         self.joints.iter().map(|j| j.angle).sum()
     }
+}
+
+/// What makes the chain a spring; from one to the next the rate stays, as in the original.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Bungee {
+    /// Length it goes to. +0x1f4.
+    rest: i32,
+    /// Of the length, a tick. +0x1f8.
+    pub(crate) rate: i32,
 }
 
 /// A worm's shot of it.
@@ -114,7 +139,7 @@ impl World {
     }
 
     /// vf45, 0x40adc0.
-    pub(crate) fn attach(&mut self, i: usize, anchor: [i32; 2], drag: i32) -> bool {
+    pub(crate) fn attach(&mut self, i: usize, anchor: [i32; 2], drag: i32, steep: i32) -> bool {
         let at = self.bodies[i].at;
         let mut way = [at[0] - anchor[0], at[1] - anchor[1]];
         let angle = atan2(way[0], -way[1]);
@@ -135,7 +160,7 @@ impl World {
         joints[0].angle = angle;
         let body = &mut self.bodies[i];
         body.angle = (angle - 0x8000) & 0xffff;
-        body.rope = Some(Rope { anchor, length, drag, joints });
+        body.rope = Some(Rope { anchor, length, drag, steep, joints });
         true
     }
 
@@ -164,7 +189,7 @@ impl World {
     /// The step's move on a rope. 0x4083a0.
     pub(crate) fn swings(&mut self, i: usize) {
         let body = &mut self.bodies[i];
-        let Some(drag) = body.rope.as_ref().map(|r| r.drag) else { return };
+        let Some((drag, steep)) = body.rope.as_ref().map(|r| (r.drag, r.steep)) else { return };
         body.drag(drag);
         let mut time = ONE;
         for _ in 0..TRIES {
@@ -181,7 +206,7 @@ impl World {
         body.angle = (angle - 0x8000) & 0xffff;
         let [vx, vy] = body.speed;
         let along = mul(vx, cos(angle)) + mul(vy, sin(angle));
-        let rises = if angle <= 0x8000 { angle < STEEP && along < 0 } else { ONE - angle < STEEP && along > 0 };
+        let rises = if angle <= 0x8000 { angle < steep && along < 0 } else { ONE - angle < steep && along > 0 };
         if rises {
             body.speed = body.speed.map(|v| v * 19 / 20);
         }
@@ -301,7 +326,7 @@ impl World {
         for beside in 0..9 {
             // (Tried from where it is, too, if there is no room.)
             self.place(i, [at[0] + (beside % 3 - 1) * ONE, at[1] + (beside / 3 - 1) * ONE]);
-            if self.attach(i, anchor, drag) {
+            if self.attach(i, anchor, drag, STEEP) {
                 self.set_state(i, State::Hanging);
                 let worm = self.worm(i);
                 worm.hook.shots -= (worm.hook.shots > 0) as i32;
@@ -317,10 +342,65 @@ impl World {
         self.place(i, at);
     }
 
-    /// Left, right, up, down held on the rope. 0x416da0.
+    /// Px a worm falls until it is too fast. +0x1b0, 0x4191a0.
+    fn safe_drop(&self) -> i32 {
+        let (mut way, mut speed) = (0, 0);
+        while speed + self.gravity < TOO_FAST {
+            way += speed;
+            speed += self.gravity;
+        }
+        way >> 16
+    }
+
+    /// Worm `i` walked off an edge. 0x422fa0, 0x422b60.
+    pub(crate) fn jump_bungee(&mut self, i: usize) {
+        let worm = self.worm(i);
+        // (Unlike the original it stays the chosen one once its shot is out: `armed`.)
+        if worm.weapon != Weapon::Bungee || !worm.selected || !worm.control || !worm.armed || self.gravity <= 0 {
+            return;
+        }
+        let at = self.bodies[i].at;
+        let mut drop = 0;
+        while (at[1] + drop + PROBE) >> 16 < self.water && self.place(i, [at[0], at[1] + drop + PROBE]) {
+            drop += PROBE;
+            if drop >= DEEPEST {
+                break;
+            }
+        }
+        // Back, whoever is there.
+        let collides = std::mem::replace(&mut self.bodies[i].collides, 1 << layer::LAND);
+        self.place(i, at);
+        self.bodies[i].collides = collides;
+        if drop < self.safe_drop() * ONE - PROBE || !self.place(i, [at[0], at[1] + BUNGEE_START]) {
+            return;
+        }
+        if !self.attach(i, at, BUNGEE_DRAG, BUNGEE_STEEP) {
+            self.set_state(i, State::Standing);
+            return;
+        }
+        self.worm(i).bungee.rest = drop * 7 / 8 - 50 * ONE;
+        self.set_state(i, State::Bouncing);
+        self.fired = Some(Weapon::Bungee);
+    }
+
+    /// 0x41de30.
+    pub(crate) fn springs(&mut self, i: usize) {
+        let Some(length) = self.bodies[i].rope.as_ref().map(|r| r.length) else { return };
+        let Bungee { rest, rate } = self.worm(i).bungee;
+        let rate = (rate + (rest - length) / 300).clamp(-SPRING, SPRING);
+        let rate = if self.reel(i, length + rate) { rate } else { rate * -6 / 10 };
+        self.worm(i).bungee.rate = mul(rate, BUNGEE_DRAG);
+    }
+
+    /// Left, right, up, down held on the rope or the bungee. 0x416da0.
     pub(crate) fn pull(&mut self, i: usize, [left, right, up, down]: [bool; 4]) {
         let way = right as i32 - left as i32;
         self.worm(i).hook.pushing = way != 0;
+        if self.worm(i).state == State::Bouncing {
+            self.bodies[i].impulse([way * (ONE / 20), 0]);
+            self.worm(i).bungee.rate += (down as i32 - up as i32) * TUG;
+            return;
+        }
         if way != 0 {
             self.bodies[i].impulse([way * PUSH, PUSH]);
         }
@@ -453,5 +533,67 @@ mod tests {
             }
         }
         assert!(count > 0);
+    }
+
+    /// As `reference_ropes`: who takes it, and its springing. By `scripts/re/py/oracle.py bungees`. `BUNGEES`: another file.
+    #[test]
+    fn reference_bungees() {
+        let text = match std::env::var_os("BUNGEES") {
+            Some(path) => std::fs::read_to_string(path).unwrap(),
+            None => include_str!("../tests/data/bungees.txt").into(),
+        };
+        let numbers = |s: &str| s.split_whitespace().map(|w| w.parse().unwrap()).collect::<Vec<i64>>();
+        let (mut size, mut rects, mut jumped, mut fell) = ([0; 2], Vec::new(), 0, 0);
+        let mut running: Option<(World, &str, Vec<u32>, usize)> = None;
+        for line in text.lines() {
+            let (what, rest) = line.split_once(' ').unwrap_or((line, ""));
+            match what {
+                "size" => size = [0, 1].map(|k| numbers(rest)[k] as usize),
+                "land" => rects = numbers(rest),
+                "bungee" => {
+                    let (rest, keys) = rest.rsplit_once(' ').unwrap();
+                    let [x, y, water, rate] = numbers(rest)[..] else { panic!("{line}") };
+                    let mut empty = world([400, 400], &[]);
+                    empty.water = 200;
+                    empty.spawn_worm([100 * ONE; 2]).unwrap();
+                    let mut world = world(size, &rects);
+                    world.water = water as i32;
+                    world.spawn(Body { at: [x as i32, y as i32], skim: 0, ..empty.bodies[0].clone() });
+                    let worm = world.worm(0);
+                    worm.weapon = Weapon::Bungee;
+                    worm.selected = true;
+                    worm.bungee.rate = rate as i32;
+                    world.jump_bungee(0);
+                    let keys = keys.chars().filter_map(|c| c.to_digit(16)).collect::<Vec<_>>();
+                    assert_eq!(world.worm(0).state == State::Bouncing, !keys.is_empty(), "{line}");
+                    *(if keys.is_empty() { &mut fell } else { &mut jumped }) += 1;
+                    running = Some((world, line, keys, 0));
+                }
+                "at" | "end" => {
+                    let (world, bungee, keys, tick) = running.as_mut().unwrap();
+                    let expected = numbers(rest);
+                    while *tick < expected[0] as usize {
+                        world.step(0, 1);
+                        let held = keys[*tick];
+                        world.pull(0, [0, 1, 2, 3].map(|k| held >> k & 1 != 0));
+                        world.springs(0);
+                        *tick += 1;
+                    }
+                    let rate = world.worm(0).bungee.rate;
+                    let body = &world.bodies[0];
+                    let mut ours = vec![*tick as i64, body.at[0] as i64, body.at[1] as i64];
+                    if what == "at" {
+                        let rope = body.rope.as_ref().unwrap();
+                        ours.extend([body.angle, body.speed[0], body.speed[1], rate, rope.length, rope.joints.len() as i32].map(i64::from));
+                        for (j, joint) in rope.joints.iter().enumerate().filter(|(_, j)| **j != Joint::default()) {
+                            ours.extend([j as i64, joint.side as i64, joint.angle as i64]);
+                        }
+                    }
+                    assert_eq!(ours, expected, "{bungee}");
+                }
+                _ => {}
+            }
+        }
+        assert!(jumped > 0 && fell > 0);
     }
 }

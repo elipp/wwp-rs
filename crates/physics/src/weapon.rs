@@ -37,6 +37,7 @@ pub enum Weapon {
     PneumaticDrill = 33,
     BaseballBat = 35,
     NinjaRope = 37,
+    Bungee = 38,
     HolyHandGrenade = 43,
     PetrolBomb = 47,
     Skunk = 48,
@@ -223,6 +224,8 @@ pub enum Load {
     Mine,
     /// `World::line`.
     Rope,
+    /// By itself, at an edge: `World::jump_bungee`. +0x30 = 7.
+    Bungee,
     // `melee`, row +0x2c = 4:
     /// At once. +0x30 = 2, 9.
     Blow(Blow),
@@ -309,6 +312,11 @@ impl Row {
     pub(crate) fn melee(&self) -> bool {
         use Load::*;
         matches!(self.load, Blow(_) | Uppercut { .. } | Ball(_) | Chop(_) | Torch(_) | Drill { .. } | Bomber { .. })
+    }
+
+    /// The worm takes it in its hand. 0x41e100, 0x419130.
+    pub(crate) fn held(&self) -> bool {
+        !matches!(self.load, Load::Bungee)
     }
 
     /// The player's fuse counts.
@@ -650,6 +658,9 @@ const NINJA_ROPE: Row = Row {
     hand: Hand { hold: 0x225, raise: 0x1ee, shot: Some(0x228), lower: Some(0x1f1), ..HAND },
 };
 
+/// No animations: it is never in hand.
+const BUNGEE: Row = Row { load: Load::Bungee, lowest: 0, hand: Hand { aims: false, ..HAND }, ..NINJA_ROPE };
+
 const fn laid(load: Load, cries: bool, hold: u32) -> Row {
     Row {
         retreat: 5,
@@ -857,7 +868,7 @@ const BASEBALL_BAT: Row = Row {
 };
 
 impl Weapon {
-    pub const ALL: [Weapon; 26] = [
+    pub const ALL: [Weapon; 27] = [
         Weapon::Bazooka,
         Weapon::HomingMissile,
         Weapon::Mortar,
@@ -881,6 +892,7 @@ impl Weapon {
         Weapon::PneumaticDrill,
         Weapon::BaseballBat,
         Weapon::NinjaRope,
+        Weapon::Bungee,
         Weapon::HolyHandGrenade,
         Weapon::PetrolBomb,
         Weapon::Skunk,
@@ -918,6 +930,7 @@ impl Weapon {
                 | Mine
                 | Sheep
                 | BaseballBat
+                | Bungee
                 | HolyHandGrenade
                 | Skunk
         )
@@ -948,6 +961,7 @@ impl Weapon {
             Weapon::PneumaticDrill => &PNEUMATIC_DRILL,
             Weapon::BaseballBat => &BASEBALL_BAT,
             Weapon::NinjaRope => &NINJA_ROPE,
+            Weapon::Bungee => &BUNGEE,
             Weapon::HolyHandGrenade => &HOLY_HAND_GRENADE,
             Weapon::PetrolBomb => &PETROL_BOMB,
             Weapon::Skunk => &SKUNK,
@@ -1035,6 +1049,7 @@ impl Default for Stock {
             .with(Weapon::PneumaticDrill, 3)
             .with(Weapon::BaseballBat, 1)
             .with(Weapon::NinjaRope, 5)
+            .with(Weapon::Bungee, 2)
             .with(Weapon::HolyHandGrenade, 0)
             .with(Weapon::PetrolBomb, 2)
             .with(Weapon::Skunk, 1)

@@ -757,6 +757,37 @@ fn the_rope_costs_no_turn_but_lengthens_the_retreat() {
     assert_eq!(game.retreat(), 5000);
 }
 
+/// One is used up, the turn goes on.
+#[test]
+fn the_bungee_costs_one_but_no_turn() {
+    // The roof's edge.
+    let scheme = Scheme { stock: Stock::unlimited().with(Weapon::Bungee, 2), ..quick() };
+    let mut game = game_under(20, scheme, 0, &[&[600], &[1500]]);
+    let id = begin(&mut game);
+    act(&mut game, Act::Choose(Weapon::Bungee));
+    let left = |game: &Game| game.teams[worm(game, id).team].stock.of(Weapon::Bungee);
+    assert_eq!(left(&game), 2);
+    // No edge here: nothing happens.
+    act(&mut game, Act::Fire);
+    for _ in 0..50 {
+        act(&mut game, Act::Right);
+    }
+    assert_eq!((left(&game), active(&game), game.retreat()), (2, id, 0));
+    act(&mut game, Act::Place([720 * ONE, 390 * ONE]));
+    for _ in 0..200 {
+        act(&mut game, Act::Right);
+        if worm(&game, id).state == State::Bouncing {
+            break;
+        }
+    }
+    game.tick(&[]);
+    assert_eq!((worm(&game, id).state, left(&game), active(&game)), (State::Bouncing, 1, id));
+    act(&mut game, Act::Choose(Weapon::Dynamite));
+    act(&mut game, Act::Fire);
+    assert!(matches!(game.world.bodies().last().unwrap().kind, Kind::Missile(_)));
+    assert_eq!(worm(&game, id).state, State::Bouncing);
+}
+
 /// At each hold, at once, instead of what was there.
 #[test]
 fn the_ropes_shots_left_are_told() {
@@ -834,7 +865,7 @@ fn soak_on_ropes() {
                     game.tick(&inputs);
                     for body in game.world.bodies() {
                         let state = body.worm().map(|w| w.state);
-                        assert_eq!(body.rope.is_some(), state == Some(State::Hanging));
+                        assert_eq!(body.rope.is_some(), state.is_some_and(State::roped));
                         hung += body.rope.is_some() as i32;
                     }
                     ticks += 1;

@@ -10,7 +10,7 @@ use crate::fixed::{ONE, div};
 use crate::missile::TICK_MS;
 use crate::weapon::{Stock, Weapon};
 use crate::world::{Event, Input, World};
-use crate::worm::{Act, FALL_DAMAGE, HEALTH, State, Worm};
+use crate::worm::{Act, FALL_DAMAGE, HEALTH, Worm};
 
 /// The teams' bars slide by it, a tick. 0x44b000.
 const SLIDE: i32 = 0xccc;
@@ -465,7 +465,7 @@ impl Game {
         if let Some(weapon) = self.world.fired.take() {
             self.unspent = Some(weapon);
             // It is not the turn's shot.
-            if weapon == Weapon::NinjaRope {
+            if matches!(weapon, Weapon::NinjaRope | Weapon::Bungee) {
                 self.spend();
                 self.rearm();
             }
@@ -638,7 +638,7 @@ impl Game {
             }
         }
         // 0x452c40.
-        if self.active.and_then(|a| self.body(a.worm)).is_some_and(|(_, w)| w.state == State::Hanging) {
+        if self.active.and_then(|a| self.body(a.worm)).is_some_and(|(_, w)| w.state.roped()) {
             self.retreat = self.retreat.max(self.scheme.rope_retreat * 1000);
         }
         if let Some(active) = self.active

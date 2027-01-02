@@ -948,7 +948,7 @@ fn command(
     // On the rope Space and Enter are swapped. 0x451510.
     let active = game.active().map(|a| a.worm);
     let worm = game.world.bodies().iter().find(|b| Some(b.id) == active).and_then(Body::worm);
-    let hangs = worm.is_some_and(|w| w.state == State::Hanging);
+    let hangs = worm.is_some_and(|w| w.state.roped());
     if !busy && keys.just_pressed(KeyCode::Enter) {
         if hangs {
             acts.extend([Act::Fire, Act::Release]);
@@ -2435,7 +2435,7 @@ mod tests {
         click(app, MouseButton::Right);
         assert_eq!((panel(app), hidden(app)), ((true, Some(Weapon::Bazooka)), false));
         let weapons = app.world().resource::<Panel>().weapons();
-        assert_eq!(weapons.iter().map(Vec::len).collect::<Vec<_>>(), [4, 4, 4, 4, 3, 3, 1, 1, 2]);
+        assert_eq!(weapons.iter().map(Vec::len).collect::<Vec<_>>(), [4, 4, 4, 4, 3, 3, 2, 1, 2]);
 
         // One cell with each press, not past the last row.
         for (code, weapon) in [

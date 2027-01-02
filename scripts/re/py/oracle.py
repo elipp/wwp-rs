@@ -5,6 +5,7 @@
 #   ... oracle.py flames COUNT SEED > FILE   (for crates/physics/src/flame.rs)
 #   ... oracle.py petrol COUNT SEED > FILE   (for crates/physics/src/flame.rs)
 #   ... oracle.py ropes COUNT SEED > FILE    (for crates/physics/src/rope.rs)
+#   ... oracle.py bungees COUNT SEED > FILE  (for crates/physics/src/rope.rs)
 #   ... oracle.py gas COUNT SEED > FILE      (for crates/physics/src/gas.rs)
 #   ... oracle.py animals COUNT SEED > FILE  (for crates/physics/src/animal.rs)
 #   ... oracle.py seekers COUNT SEED > FILE  (for crates/physics/src/homing.rs)
@@ -432,6 +433,7 @@ def rope_state(this, a):
     states.append(a[0])
     put(this + 0xf8, a[0])
     if a[0] == 0x18: put(this + 0x78, 0xfc28 if mu.mem_read(ROPE + 0x36, 1)[0] else 0xfeb8, 0x9999, 0x3ae1)
+    if a[0] == 0x19: put(this + 0x78, 0xfeb8, 0x9999, 0x75c2)
 stub_rope = lambda: (stub(0x417bd0, 4, rope_state), stub(0x43f150, 0x14, lambda *_: 0),
     stub(0x426910, 0xc, lambda *_: 0), stub(0x4268c0, 0xc, lambda *_: 0), stub(0x414d80, 0, lambda *_: 0), stub(0x43f1c0, 4, lambda *_: 0),
     watch(0x407bbd, 'straightens'), watch(0x407bdc, 'bends'), watch(0x407c0a, 'hits'), watch(0x417ba7, 'pushed off'),
@@ -488,6 +490,90 @@ def rope(rng, rects):
     for l in lines: print(*l)
     print('end', len(keys))
     return 'held' if len(keys) == 399 else 'missed'
+
+# The bungee: real 0x422fa0, 0x422b60, 0x41de30, and what the rope has; the worm is put somewhere, as if it just walked off there.
+def roped_worm(x, y, weapon, water):
+    game = Game([*RECTS], water, 0, 0)
+    put(game.g + 0x20, scape)
+    put(scape, 0x83726c)
+    image = alloc(0x2c)
+    call(0x401660, image, 16, 16, 1)
+    put(image, 0x8152cc)
+    for i in range(9 * 16): call(0x404160, image, i % 9, i // 9, 1)
+    mask = alloc(0x9c)
+    call(0x4933c0, mask, 0, 0, 9, 16, 4, 9, image)
+    put(game.g + 0x164 + 3 * 4, mask)
+    worm = alloc(0x400)
+    call(0x40b930, worm, game.parent, 2, 3)
+    put(worm, 0x815e8c)
+    put(worm + 0x38, 0x1083c6, 3, 1)
+    put(worm + 0x84, x, y)
+    put(worm + 0x54, 0xca00)  # in water, of one made at (100, 100) px
+    put(worm + 0xb0, 0)       # no skipping off it
+    put(worm + 0xf8, 2)
+    put(worm + 0x104, 1, 0)
+    put(worm + 0x17c, weapon)
+    put(worm + 0x1b8, 1)
+    put(worm + 0x354, alloc(0x40))
+    put(worm + 0x358, 0xa1dd08 + weapon * 0x1d4)
+    return game, worm
+
+def bungee(rng):
+    # Where a worm can walk to: free.
+    while True:
+        x, y = rng.randint(10 << 16, W - 10 << 16), rng.randint(-60 << 16, 250 << 16)
+        if not any(a < (x >> 16) + 5 and c > (x >> 16) - 4 and b < (y >> 16) + 7 and d > (y >> 16) - 9 for a, b, c, d in RECTS): break
+    water, rate = rng.choice((10000, 10000, rng.randint(150, H))), rng.choice((0, 0, rng.randint(-0x40000, 0x40000)))
+    game, worm = roped_worm(x, y, 0x26, water)
+    # As the constructor has it, 0x4191a0.
+    way = speed = 0
+    while speed + GRAVITY < 0x80000: way, speed = way + speed, speed + GRAVITY
+    put(worm + 0x1b0, way >> 16)
+    put(worm + 0x1f8, rate)
+    states.clear()
+    call(0x422fa0, worm)
+    print('bungee', x, y, water, rate, end='')
+    keys, lines, held = [], [], 0
+    jumps = get(worm + 0xf8) == 0x19
+    for tick in range(1, 400 if jumps else 1):
+        game.step()
+        if rng.random() < 0.08: held = rng.choice((0, 1, 2, 1, 2, 4, 8, 5, 6, 9, 10))
+        put(worm + 0x1e4, held >> 2 & 1, held >> 3 & 1, held & 1, held >> 1 & 1)
+        call(0x416da0, worm)
+        call(0x41de30, worm)
+        put(game.g + 0x5d8, tick)
+        keys.append('%x' % held)
+        if tick % 10 == 0 or tick == 1:
+            n, at = get(worm + 0xd8), get(worm + 0xf4)
+            joints = get(at, 2 * n)
+            joints = [v for i in range(0, 2 * n, 2) if joints[i] or joints[i + 1] for v in (i // 2, joints[i], joints[i + 1])]
+            lines.append(('at', tick, *get(worm + 0x84, 5), get(worm + 0x1f8), get(worm + 0xd0), n, *joints))
+        # It drowns.
+        if get(worm + 0x88) >> 16 > water: break
+    print('', ''.join(keys) or '-')
+    for l in lines: print(*l)
+    print('end', len(keys), *get(worm + 0x84, 2))
+    return 'jumps' if jumps else 'state %s' % states[-1:] if states else 'falls'
+
+def bungees(count, seed):
+    global RECTS
+    rng = random.Random(seed)
+    table()
+    landscape()
+    stub_rope()
+    stub(0x421f20, 0x10, lambda *_: 0)
+    stub(0x41e6b0, 0x14, lambda *_: 0)
+    watch(0x41dee8, 'no room')
+    print('# By scripts/re/py/oracle.py bungees', count, seed, 'from w2.exe\'s own code.')
+    print('size', W, H)
+    seen = {}
+    for n in range(count):
+        if n % 25 == 0:
+            RECTS = terrain(rng)
+            print('land', *(v for r in RECTS for v in r))
+        end = bungee(rng)
+        seen[end] = seen.get(end, 0) + 1
+    print(seen, hits, file=sys.stderr)
 
 def ropes(count, seed):
     rng = random.Random(seed)
@@ -833,5 +919,6 @@ elif sys.argv[1] == 'flames': flames(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'petrol': flames(int(sys.argv[2]), int(sys.argv[3]), True)
 elif sys.argv[1] == 'mines': mines(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'ropes': ropes(int(sys.argv[2]), int(sys.argv[3]))
+elif sys.argv[1] == 'bungees': bungees(int(sys.argv[2]), int(sys.argv[3]))
 elif sys.argv[1] == 'bullets': bullets(int(sys.argv[2]), int(sys.argv[3]))
 else: main()
