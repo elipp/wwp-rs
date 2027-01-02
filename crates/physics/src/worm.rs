@@ -5,6 +5,7 @@ use crate::anim::Queue;
 use crate::body::{Body, Kind, Side, WATER, layer};
 use crate::drill::DRILL;
 use crate::fixed::{ONE, cos, div, mul, sin};
+use crate::jet::Jet;
 use crate::missile::{SPEED, TICK_MS, aimed, thrown};
 use crate::rope::{Bungee, Hook};
 use crate::shape;
@@ -113,6 +114,8 @@ pub enum State {
     Bursting = 0x12,
     GettingUp = 0x13,
     Crouching = 0x14,
+    /// On the jet pack.
+    Jetting = 0x15,
     Jumping = 0x16,
     Landing = 0x17,
     /// On the rope.
@@ -135,7 +138,7 @@ impl State {
         use State::*;
         match self {
             Standing | Walking | Aiming | Crouching | Landing | Gliding => layer::WORM,
-            Jumping => layer::JUMPER,
+            Jetting | Jumping => layer::JUMPER,
             LetGo | Hanging | Bouncing => layer::ROPED,
             _ => layer::BUSY_WORM,
         }
@@ -159,7 +162,7 @@ impl State {
 
     /// Hangs: Space and Enter are swapped, weapons are let fall. 0x4594e0.
     pub fn hangs(self) -> bool {
-        self.roped() || self == State::Gliding
+        self.roped() || matches!(self, State::Gliding | State::Jetting)
     }
 
     /// Ends its turn. 0x458960.
@@ -251,6 +254,7 @@ pub struct Worm {
     due: i32,
     /// ms the blowtorch or the drill has left. +0x290.
     pub(crate) gas: i32,
+    pub jet: Jet,
     /// Ticks until it aims up, down by another step: the blowtorch's. +0x1c4, +0x1c8.
     notched: [i32; 2],
     /// +0x2b0, +0x2b4.
@@ -317,7 +321,7 @@ impl Worm {
 
     /// In a box beside it: on the rope or under the parachute any, while it can be used; aiming, what is not seen in its hand. 0x415330.
     pub fn shows_weapon(&self) -> bool {
-        self.armed && (self.state.hangs() || self.state == State::Aiming && matches!(self.weapon.row().load, Load::Bomber { .. } | Load::Utility(_)))
+        self.armed && (self.state.hangs() || self.state == State::Aiming && matches!(self.weapon.row().load, Load::Bomber { .. } | Load::Utility(_) | Load::JetPack { .. }))
     }
 
     /// At its aim, which the rope has a lowest one for. 0x41dbe0, 0x423100.
@@ -492,6 +496,7 @@ impl World {
             pace: ONE,
             due: 0,
             gas: 0,
+            jet: Jet::default(),
             notched: [0, 0],
             jump: Jump::Forward,
             selected: false,
@@ -595,14 +600,14 @@ impl World {
             body.immovable = true;
             body.immune = true;
         }
-        if !to.roped() && self.bodies[i].rope.take().is_some() {
+        if !to.roped() && (self.bodies[i].rope.take().is_some() || from == State::Jetting) {
             self.worm(i).fall_damage = fall_damage;
         }
         let worm = self.worm(i);
         worm.state = to;
         worm.takes &= worm.selected || matches!(to, State::Crouching | State::Jumping | State::Landing | State::Falling);
         let Queue { id: before, phase, .. } = worm.anim;
-        if !matches!(to, State::Standing | State::Aiming | State::Charging | State::Firing | State::Thrown | State::Done) {
+        if !matches!(to, State::Standing | State::Aiming | State::Charging | State::Firing | State::Thrown | State::Done | State::Jetting) {
             worm.anim.clear();
         }
         match to {
@@ -697,6 +702,7 @@ impl World {
                 }
             }
             State::Crouching => worm.anim.push(anim::CROUCH),
+            State::Jetting => self.enter_jet(i),
             State::Jumping => {
                 worm.anim.push(if worm.jump == Jump::Backflip { anim::BACKFLIP } else { anim::RISE });
             }
@@ -840,6 +846,10 @@ impl World {
                 self.bodies[i].impulse([0, rate]);
                 self.set_state(i, State::LetGo);
             }
+            Act::Jump if state == State::Jetting => {
+                self.bodies[i].speed[0] = 0;
+                self.set_state(i, State::Standing);
+            }
             Act::Jump if state == State::Gliding => {
                 let moving = self.bodies[i].moving();
                 self.worm(i).fall_damage = fall_damage;
@@ -871,7 +881,7 @@ impl World {
                         return;
                     }
                     // 0x423100, 0x423260: it stays in its state.
-                    _ if in_air && worm.armed && worm.weapon.utility() => {
+                    _ if in_air && worm.armed && worm.weapon.row().utility().is_some() => {
                         self.fire(i);
                         self.shot = true;
                         return;
@@ -1064,7 +1074,7 @@ impl World {
 
         let moving = self.bodies[i].moving();
         match self.worm(i).state {
-            State::Hanging | State::Bouncing | State::Uppercut | State::Drilling | State::Bursting => {}
+            State::Hanging | State::Bouncing | State::Jetting | State::Uppercut | State::Drilling | State::Bursting => {}
             State::LetGo
             | State::Gliding
             | State::Jumping
@@ -1114,6 +1124,10 @@ impl World {
         let state = worm.state;
         if state.roped() {
             self.pull(i, held);
+            return;
+        }
+        if state == State::Jetting {
+            self.steer_jet(i, held);
             return;
         }
         if state == State::Gliding {
@@ -1276,6 +1290,7 @@ impl World {
             State::Uppercut => self.uppercut(i),
             State::Torching => self.torch(i),
             State::Drilling => self.drill(i),
+            State::Jetting => self.jet(i),
             // 0x41e000.
             State::Chopping => match anim::CHOP.iter().position(|&id| id == anim) {
                 Some(n @ 0..2) if phase >= ONE => {
@@ -1390,6 +1405,7 @@ impl World {
             Load::Drill { .. } => return self.set_state(i, State::Drilling),
             Load::Chop(_) => return self.set_state(i, State::Chopping),
             Load::Bomber { .. } => return self.set_state(i, State::Bursting),
+            Load::JetPack { .. } => return self.set_state(i, State::Jetting),
             Load::Ball(ball) => return self.throw_ball(i, ball),
             // `Game` turns it on.
             Load::Utility(_) => return,

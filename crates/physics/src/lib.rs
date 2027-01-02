@@ -12,6 +12,7 @@ pub mod flame;
 pub mod gas;
 mod gun;
 pub mod homing;
+pub mod jet;
 pub mod melee;
 pub mod mine;
 pub mod missile;

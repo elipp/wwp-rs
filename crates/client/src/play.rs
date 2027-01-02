@@ -154,13 +154,15 @@ const CRATE_Z: f32 = 1.3;
 /// Dots at full power.
 const DOTS: i32 = 16;
 /// Ids of three sprites: level, uphill, downhill. 0x416090.
-const LEANING: [u32; 70] = [
+const LEANING: [u32; 71] = [
     0x94, 0xbe, 0x139, 0xc4, 0xc7, 0x118, 0x11b, 0x11e, 0x130, 0x133, 0x136, 0x145, 0x148, 0x14b, 0x14e, 0x151, 0x1b7, 0x1c0, 0x1c6, 0x1f4, 0x1f7, 0x200,
     0x203, 0x20d, 0x219, 0x21f, 0x22b, 0x22e, 0x231, 0x23a, 0x23d, 0x240, 0x243, 0x246, 0x249, 0x24c, 0x24f, 0x252, 0x255, 0x258, 0x25b,
-    0x1ee, 0x1f1, 0x225, 0x228, 0x15a, 0x190, 0x123, 0x127, 0x154, 0x176, 0x179, 0x17c, 0x183, 0x186, 0x189, 0x18d, 0x199,
+    0x1ee, 0x1f1, 0x225, 0x228, 0x15a, 0x190, 0x123, 0x127, 0x154, 0x157, 0x176, 0x179, 0x17c, 0x183, 0x186, 0x189, 0x18d, 0x199,
     0x19c, 0x19f, 0x1a2, 0x1a5, 0x1ba, 0x1bd, 0x213, 0x216, 0x9a, 0x13c, 0x172, 0x12c,
 ];
 const WALK: u32 = 0x94;
+/// Sideways, up; 0x416a70.
+const FLAMES: [usize; 2] = [0xb4, 0xb5];
 const FLY: u32 = 0xa0;
 /// Ids from here on are in `water.bnk`.
 const WATER_IDS: u32 = 0x27b;
@@ -340,6 +342,8 @@ pub struct Art {
     pub anchor: Reel,
     /// By look less 1; in water.
     graves: [Vec<Reel>; 2],
+    /// As `FLAMES`.
+    jet: [Reel; 2],
 }
 
 /// What the next throw is like: as the active worm has it.
@@ -654,6 +658,8 @@ pub enum Hud {
     Sight,
     Arrow,
     Dot(i32),
+    /// Of the jet pack, as `FLAMES`.
+    Flame(usize),
 }
 
 /// At a missile outside the map, by number; always there, hidden if not needed.
@@ -748,7 +754,7 @@ pub fn plugin(files: Files) -> impl Fn(&mut App) + Send + Sync + 'static {
             .init_resource::<Dice>()
             .add_systems(Startup, move |mut commands: Commands, mut images: ResMut<Assets<Image>>| {
                 commands.insert_resource(art(&files, &mut images));
-                for hud in [Hud::Sight, Hud::Arrow].into_iter().chain((0..DOTS).map(Hud::Dot)) {
+                for hud in [Hud::Sight, Hud::Arrow].into_iter().chain((0..DOTS).map(Hud::Dot)).chain([0, 1].map(Hud::Flame)) {
                     commands.spawn((hud, Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden));
                 }
                 for pointer in (0..POINTERS).flat_map(|n| [Pointer::Arrow(n), Pointer::Distance(n)]) {
@@ -836,6 +842,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     let clouds = Reel::sheet(&files.main, &CLOUDS, images);
     let [doom, gas] = [DOOM, GAS].map(|i| Reel::sheet(&files.main, &[i], images).remove(0));
     let [hook, anchor] = HOOKS.map(|i| Reel::new(&files.main, i, images));
+    let jet = FLAMES.map(|i| Reel::new(&files.main, i, images));
     Art {
         shapes: files.shapes.clone(),
         missiles: missiles.into(),
@@ -869,6 +876,7 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
         doom,
         hook,
         anchor,
+        jet,
         graves,
     }
 }
@@ -1323,7 +1331,8 @@ fn pose<'a>(art: &'a Art, body: &Body, worm: &Worm) -> (Option<&'a Frame>, bool,
         let [vx, vy] = body.speed.map(|v| v as f32);
         phase = (vx.abs().atan2(-vy) / std::f32::consts::PI * 65535.0) as i32;
     }
-    (art.worm.get(&id).and_then(|reel| reel.at(phase)), worm.facing > 0, at)
+    let flip = if worm.state == State::Jetting { worm.jet.tilt >= 0 } else { worm.facing > 0 };
+    (art.worm.get(&id).and_then(|reel| reel.at(phase)), flip, at)
 }
 
 /// Makes the entities follow the world's bodies; the only one to despawn `Looks`. Its commands run after it, so what
@@ -1491,6 +1500,12 @@ pub fn sync(
                 let (face, border) = if m.fuse >= 3000 { (Face::Std(None), WHITE) } else { (red, [WHITE, RED][ui::blink(ticks)]) };
                 (m.fuse > 0).then(|| texts.get(face, &((m.fuse + 999) / 1000).to_string(), border).0)
             }
+            // Its fuel, where the health slid away. 0x415460.
+            Some(Body { kind: Kind::Worm(worm), .. }) if worm.state == State::Jetting => {
+                let (image, left) = text(worm.team, &(worm.jet.fuel >> 16).to_string());
+                at = Vec2::new(left, HEALTH_UP + 8.0);
+                Some(image)
+            }
             Some(Body { kind: Kind::Worm(worm), in_water: false, .. }) if play.tags <= Tags::Health => {
                 let health = play.gauges.get(&looks.body).map_or(worm.shown, |g| g.health >> 16);
                 let (image, left) = text(worm.team, &health.max(0).to_string());
@@ -1499,7 +1514,8 @@ pub fn sync(
             }
             _ => None,
         };
-        let slides = !matches!(label, Label::Number) && body.is_some_and(|b| b.worm().is_some());
+        let fuel = matches!(label, Label::Value) && body.and_then(Body::worm).is_some_and(|w| w.state == State::Jetting);
+        let slides = !fuel && !matches!(label, Label::Number) && body.is_some_and(|b| b.worm().is_some());
         let up = match body.zip(play.gauges.get(&looks.body)) {
             Some((body, gauge)) if slides => gauge.labels.up(place(body).0.y, part),
             _ => Some(0.0),
@@ -1529,6 +1545,12 @@ pub fn sync(
                 Hud::Dot(n) if worm.state == State::Charging && n < worm.power >> 12 => {
                     let part = (n * 0x10ccc / 16 + (worm.power & 0xfff)) as f32 / 65536.0;
                     Some((&art.power, n * ONE / 16, false, way * (14.0 + out * part), 2.8 + n as f32 / 100.0))
+                }
+                // Behind it. 0x4169f0.
+                Hud::Flame(n) if worm.state == State::Jetting => {
+                    let tilt = worm.jet.tilt as f32 / 65536.0;
+                    let by = [Vec2::new(-4.0 * tilt, -3.0), Vec2::new(-2.0 * tilt, -16.0)][n];
+                    Some((&art.jet[n], worm.jet.thrust[n], n == 0 && tilt > 0.0, by, 0.99))
                 }
                 Hud::Arrow => {
                     let up = ARROW_UP + gauge.arrow.up(place(body).0.y, part)?;

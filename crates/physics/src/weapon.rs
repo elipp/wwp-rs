@@ -42,6 +42,7 @@ pub enum Weapon {
     HolyHandGrenade = 43,
     PetrolBomb = 47,
     Skunk = 48,
+    JetPack = 62,
     LowGravity = 63,
     FastWalk = 64,
 }
@@ -248,6 +249,8 @@ pub enum Load {
     Bomber { size: i32, poison: i32 },
     /// Sets this bit of `Team::on`, +0x38; costs no turn. +0x30 = 0x13.
     Utility(u32),
+    /// `State::Jetting`; costs no turn. +0x34. +0x30 = 0x17.
+    JetPack { fuel: i32 },
 }
 
 #[derive(Debug)]
@@ -318,7 +321,7 @@ impl Row {
     /// Row +0x2c = 4 but the rope.
     pub(crate) fn melee(&self) -> bool {
         use Load::*;
-        matches!(self.load, Blow(_) | Uppercut { .. } | Ball(_) | Chop(_) | Torch(_) | Drill { .. } | Bomber { .. } | Utility(_))
+        matches!(self.load, Blow(_) | Uppercut { .. } | Ball(_) | Chop(_) | Torch(_) | Drill { .. } | Bomber { .. } | Utility(_) | JetPack { .. })
     }
 
     /// 0x41fc60.
@@ -821,6 +824,8 @@ const DRAGON_BALL: Row = melee(
 
 const SUICIDE_BOMBER: Row = melee(Load::Bomber { size: 30, poison: 5 }, tool(0x154));
 
+const JET_PACK: Row = melee(Load::JetPack { fuel: 30 }, Hand { swing: Some(0x157), ..tool(0x154) });
+
 const LOW_GRAVITY_ROW: Row = melee(Load::Utility(LOW_GRAVITY), tool(0x154));
 
 const FAST_WALK_ROW: Row = melee(Load::Utility(FAST_WALK), tool(0x154));
@@ -893,7 +898,7 @@ const BASEBALL_BAT: Row = Row {
 };
 
 impl Weapon {
-    pub const ALL: [Weapon; 30] = [
+    pub const ALL: [Weapon; 31] = [
         Weapon::Bazooka,
         Weapon::HomingMissile,
         Weapon::Mortar,
@@ -922,6 +927,7 @@ impl Weapon {
         Weapon::HolyHandGrenade,
         Weapon::PetrolBomb,
         Weapon::Skunk,
+        Weapon::JetPack,
         Weapon::LowGravity,
         Weapon::FastWalk,
     ];
@@ -964,6 +970,7 @@ impl Weapon {
                 | Parachute
                 | HolyHandGrenade
                 | Skunk
+                | JetPack
                 | LowGravity
                 | FastWalk
         )
@@ -991,7 +998,7 @@ impl Weapon {
             PetrolBomb => (20, 2),
             HomingMissile | Mortar | BananaBomb | BattleAxe | Dynamite | Mine | Sheep | PneumaticDrill | BaseballBat | Bungee | Parachute
             | Skunk => (20, 1),
-            LowGravity => (10, 1),
+            JetPack | LowGravity => (10, 1),
             FastWalk => (20, 1),
         }
     }
@@ -1026,6 +1033,7 @@ impl Weapon {
             Weapon::HolyHandGrenade => &HOLY_HAND_GRENADE,
             Weapon::PetrolBomb => &PETROL_BOMB,
             Weapon::Skunk => &SKUNK,
+            Weapon::JetPack => &JET_PACK,
             Weapon::LowGravity => &LOW_GRAVITY_ROW,
             Weapon::FastWalk => &FAST_WALK_ROW,
         }
@@ -1125,6 +1133,7 @@ impl Default for Stock {
             .with(Weapon::HolyHandGrenade, 0)
             .with(Weapon::PetrolBomb, 2)
             .with(Weapon::Skunk, 1)
+            .with(Weapon::JetPack, 0)
             .with(Weapon::LowGravity, 0)
             .with(Weapon::FastWalk, 0)
     }

@@ -73,7 +73,7 @@ impl Grow {
         }
         if weapon.is_some() {
             // Farther from it, not bigger.
-            let to = if worm.state == State::Gliding { 2 * ONE } else { ONE };
+            let to = if matches!(worm.state, State::Gliding | State::Jetting) { 2 * ONE } else { ONE };
             self.scale = ease(self.scale, to, 0x1999, 0x1999);
         }
     }

@@ -1633,6 +1633,92 @@ fn fast_walk_lasts_a_turn() {
     assert!((after - slow).abs() <= 9, "{slow} {after}");
 }
 
+/// On the jet pack, on the ground.
+fn jetting(more: Scheme) -> (Game, u32) {
+    let scheme = Scheme { stock: more.stock.with(Weapon::JetPack, 1), ..more };
+    let mut game = game_at(scheme, 0, &[&[600], &[1500]]);
+    let id = begin(&mut game);
+    act(&mut game, Act::Choose(Weapon::JetPack));
+    until(&mut game, 60, |g| worm(g, id).state == State::Aiming);
+    act(&mut game, Act::Fire);
+    until(&mut game, 60, |g| worm(g, id).state == State::Jetting);
+    (game, id)
+}
+
+/// It costs no turn; up and sideways at most 5 px a tick; burns 0.1 a tick for each flame, then the worm falls.
+#[test]
+fn the_jet_pack_flies_until_it_is_empty() {
+    let (mut game, id) = jetting(no_crates());
+    let team = game.active().unwrap().team;
+    assert_eq!((game.teams[team].stock.of(Weapon::JetPack), worm(&game, id).weapon, game.retreat()), (0, Weapon::Bazooka, 0));
+    let [_, floor] = body(&game, id).unwrap().at;
+    for _ in 0..20 {
+        game.tick(&[]);
+    }
+    assert_eq!((worm(&game, id).state, worm(&game, id).jet.fuel), (State::Jetting, 30 * ONE));
+    for _ in 0..40 {
+        act(&mut game, Act::Up);
+    }
+    assert!(body(&game, id).unwrap().at[1] < floor - 40 * ONE);
+    let fuel = worm(&game, id).jet.fuel;
+    for _ in 0..50 {
+        act(&mut game, Act::Left);
+        assert!(body(&game, id).unwrap().speed.iter().all(|v| v.abs() <= 5 * ONE + GRAVITY));
+    }
+    let burnt = fuel - worm(&game, id).jet.fuel;
+    assert!((4 * ONE..6 * ONE).contains(&burnt), "{burnt:#x}");
+    assert!(worm(&game, id).jet.tilt < 0 && worm(&game, id).facing == -1);
+    let mut ticks = 0;
+    while worm(&game, id).state == State::Jetting {
+        act(&mut game, Act::Up);
+        ticks += 1;
+        assert!(ticks < 300);
+    }
+    assert_eq!((worm(&game, id).state, worm(&game, id).jet.fuel, active(&game)), (State::Falling, 0, id));
+}
+
+/// Jump lets go: it falls straight down, and lands in its turn.
+#[test]
+fn the_jet_pack_is_let_go() {
+    let (mut game, id) = jetting(no_crates());
+    for n in 0..40 {
+        act(&mut game, if n % 2 == 0 { Act::Up } else { Act::Right });
+    }
+    act(&mut game, Act::Jump);
+    assert_eq!((worm(&game, id).state, body(&game, id).unwrap().speed[0]), (State::Falling, 0));
+    until(&mut game, 200, |g| worm(g, id).state == State::Standing);
+    assert_eq!((active(&game), worm(&game, id).health, game.retreat()), (id, HEALTH, 0));
+}
+
+/// As on the rope: it flies on, for the retreat of ropes at least.
+#[test]
+fn a_grenade_falls_from_the_jet_pack() {
+    let (mut game, id) = jetting(Scheme { retreat: 1, rope_retreat: 4, ..no_crates() });
+    act(&mut game, Act::Choose(Weapon::Grenade));
+    for _ in 0..30 {
+        act(&mut game, Act::Up);
+    }
+    act(&mut game, Act::Fire);
+    assert!(game.world.bodies().iter().any(|b| matches!(b.kind, Kind::Missile(_))));
+    assert_eq!(worm(&game, id).state, State::Jetting);
+    game.tick(&[]);
+    assert!(game.retreat() > 3000, "{}", game.retreat());
+}
+
+/// Nor in a jump.
+#[test]
+fn the_jet_pack_is_not_taken_in_the_air() {
+    let scheme = Scheme { stock: Stock::default().with(Weapon::JetPack, 1), ..no_crates() };
+    let mut game = game_at(scheme, 0, &[&[600], &[1500]]);
+    let id = begin(&mut game);
+    let team = game.active().unwrap().team;
+    act(&mut game, Act::Choose(Weapon::JetPack));
+    act(&mut game, Act::JumpUp);
+    until(&mut game, 60, |g| worm(g, id).state == State::Jumping);
+    act(&mut game, Act::Fire);
+    assert_eq!((worm(&game, id).state, game.teams[team].stock.of(Weapon::JetPack)), (State::Jumping, 1));
+}
+
 /// Of their own; nothing else is in them.
 #[test]
 fn utility_crates_come() {
