@@ -27,6 +27,9 @@ const WAY: [i32; 15] = [
     0x90000, 0x90000,
 ];
 pub(crate) const WALK_PHASE: i32 = 0xf5c;
+/// By fast walk: a tick more, up to.
+const HASTE: i32 = 0x7ae;
+const FASTEST: i32 = 2 * ONE;
 const CLIMB: i32 = 8;
 const JUMP: i32 = 0x48000;
 const AIM_STEP: i32 = 0x200;
@@ -243,6 +246,9 @@ pub struct Worm {
     /// +0x1fc, +0x200.
     pub(crate) cycle: i32,
     pub(crate) phase: i32,
+    /// Steps a tick and those due, 16.16. +0x208, +0x20c.
+    pace: i32,
+    due: i32,
     /// ms the blowtorch or the drill has left. +0x290.
     pub(crate) gas: i32,
     /// Ticks until it aims up, down by another step: the blowtorch's. +0x1c4, +0x1c8.
@@ -311,7 +317,7 @@ impl Worm {
 
     /// In a box beside it: on the rope or under the parachute any, while it can be used; aiming, what is not seen in its hand. 0x415330.
     pub fn shows_weapon(&self) -> bool {
-        self.armed && (self.state.hangs() || self.state == State::Aiming && self.weapon == Weapon::SuicideBomber)
+        self.armed && (self.state.hangs() || self.state == State::Aiming && matches!(self.weapon.row().load, Load::Bomber { .. } | Load::Utility(_)))
     }
 
     /// At its aim, which the rope has a lowest one for. 0x41dbe0, 0x423100.
@@ -483,6 +489,8 @@ impl World {
             base: at[0],
             cycle: -1,
             phase: 0,
+            pace: ONE,
+            due: 0,
             gas: 0,
             notched: [0, 0],
             jump: Jump::Forward,
@@ -862,6 +870,12 @@ impl World {
                         self.fire(i);
                         return;
                     }
+                    // 0x423100, 0x423260: it stays in its state.
+                    _ if in_air && worm.armed && worm.weapon.utility() => {
+                        self.fire(i);
+                        self.shot = true;
+                        return;
+                    }
                     _ if in_air && laid => {
                         // 0x422d20.
                         worm.power = worm.weapon.row().power.unwrap_or(0) * ONE / 100;
@@ -1036,6 +1050,9 @@ impl World {
             self.set_state(i, State::Drowning);
         }
         let worm = self.worm(i);
+        if worm.state != State::Walking {
+            (worm.pace, worm.due) = (ONE, 0);
+        }
         if matches!(worm.state, State::Uppercut | State::Jumping | State::Falling | State::Sliding) {
             worm.fall_damage = fall_damage;
             if vy >= FAST_FALL && !self.open_parachute(i) {
@@ -1108,7 +1125,20 @@ impl World {
         }
         if left != right {
             if state.ready() {
-                self.walk(i, if left { -1 } else { 1 });
+                let worm = self.worm(i);
+                worm.due += worm.pace;
+                while self.worm(i).due >= ONE {
+                    self.walk(i, if left { -1 } else { 1 });
+                    let worm = self.worm(i);
+                    if worm.state != State::Walking {
+                        break;
+                    }
+                    worm.due -= ONE;
+                }
+                if self.fast_walk {
+                    let worm = self.worm(i);
+                    worm.pace = (worm.pace + HASTE).min(FASTEST);
+                }
             }
         } else if up != down {
             if state == State::Walking {
@@ -1361,6 +1391,8 @@ impl World {
             Load::Chop(_) => return self.set_state(i, State::Chopping),
             Load::Bomber { .. } => return self.set_state(i, State::Bursting),
             Load::Ball(ball) => return self.throw_ball(i, ball),
+            // `Game` turns it on.
+            Load::Utility(_) => return,
             Load::Missile(_) | Load::Gun(_) | Load::Mine | Load::Rope | Load::Bungee | Load::Parachute => {}
         }
         // For the guns' spread.

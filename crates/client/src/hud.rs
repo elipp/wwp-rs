@@ -8,8 +8,8 @@ use loader::archive::Archive;
 use loader::img::{self, Img};
 use physics::fixed::ONE;
 use physics::gas::COMMENTS;
-use physics::supply::Goods;
-use physics::turn::{HEALTH_COMMENTS, Message, WEAPON_COMMENTS};
+use physics::supply::{Goods, Sort};
+use physics::turn::{HEALTH_COMMENTS, Message, UTILITY_COMMENTS, WEAPON_COMMENTS};
 use physics::weapon::Weapon;
 
 use crate::land_view::Shown;
@@ -181,6 +181,8 @@ pub fn name(weapon: Weapon) -> &'static str {
         Weapon::HolyHandGrenade => "Holy Hand Grenade",
         Weapon::PetrolBomb => "Petrol Bomb",
         Weapon::Skunk => "Skunk",
+        Weapon::LowGravity => "Low Gravity",
+        Weapon::FastWalk => "Fast Walk",
     }
 }
 
@@ -256,6 +258,20 @@ const HEALTH_CRATE: [&str; HEALTH_COMMENTS] = [
     "Very tempting...",
 ];
 
+/// 0x927d1c.
+const UTILITY_CRATE: [&str; UTILITY_COMMENTS] = [
+    "Tools for fools.",
+    "DIY supplement.",
+    "Utility dispensed.",
+    "Special tools ahoy!",
+    "Coo! That looks useful!",
+    "Spanner Mana.",
+    "Interesting...",
+    "You might find this useful.",
+    "Top tools...",
+    "Collect or conquer?",
+];
+
 /// 0x464320, 0x464330, 0x464340.
 fn shots(left: i32) -> String {
     match left {
@@ -279,7 +295,14 @@ pub fn line(time: Res<Time>, shown: Res<Shown>, line: Single<(&mut Line, &mut Te
             Message::Weapon { weapon: which, left, fuse, bounce } => (None, weapon(which, left, fuse, bounce)),
             Message::Shots { team, left } => (Some(team), shots(left)),
             Message::Sick { team, worm, comment } => (None, SICK[comment].replace("{}", shown.name(team, worm))),
-            Message::Crate { health, comment } => (None, if health { HEALTH_CRATE[comment] } else { WEAPON_CRATE[comment] }.into()),
+            Message::Crate { sort, comment } => {
+                let text = match sort {
+                    Sort::Weapon => WEAPON_CRATE[comment],
+                    Sort::Health => HEALTH_CRATE[comment],
+                    Sort::Utility => UTILITY_CRATE[comment],
+                };
+                (None, text.into())
+            }
             Message::Took { team, goods: Goods::Weapon { weapon, count } } => (Some(team), format!("{count}x {}", name(weapon))),
             Message::Took { team, goods: Goods::Health(health) } => (Some(team), format!("+{health}")),
             Message::SuddenDeath => (None, "Sudden death!".into()),

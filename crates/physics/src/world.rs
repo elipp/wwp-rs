@@ -163,6 +163,8 @@ pub struct World {
     /// Crates, in this tick.
     pub(crate) taken: Vec<Taken>,
     pub gravity: i32,
+    /// Of the team at turn.
+    pub(crate) fast_walk: bool,
     pub wind: i32,
     tick: i32,
     seed: u32,
@@ -199,6 +201,7 @@ impl World {
             sickened: Vec::new(),
             taken: Vec::new(),
             gravity: GRAVITY,
+            fast_walk: false,
             wind: 0,
             tick: 0,
             seed,

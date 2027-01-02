@@ -5,7 +5,7 @@ use crate::body::{Body, layer};
 use crate::fixed::{ONE, atan2, cos, div, mul, normalize, sin};
 use crate::missile::{aimed, thrown};
 use crate::weapon::Weapon;
-use crate::world::{Other, World};
+use crate::world::{GRAVITY, Other, World};
 use crate::worm::{State, Worm};
 
 /// Px of a joint; the last one is shorter.
@@ -345,12 +345,12 @@ impl World {
         self.place(i, at);
     }
 
-    /// Px a worm falls until it is too fast. +0x1b0, 0x4191a0.
-    fn safe_drop(&self) -> i32 {
+    /// Px a worm falls until it is too fast; not by low gravity, as it is from the worm's start. +0x1b0, 0x4191a0.
+    fn safe_drop() -> i32 {
         let (mut way, mut speed) = (0, 0);
-        while speed + self.gravity < TOO_FAST {
+        while speed + GRAVITY < TOO_FAST {
             way += speed;
-            speed += self.gravity;
+            speed += GRAVITY;
         }
         way >> 16
     }
@@ -374,7 +374,7 @@ impl World {
         let collides = std::mem::replace(&mut self.bodies[i].collides, 1 << layer::LAND);
         self.place(i, at);
         self.bodies[i].collides = collides;
-        if drop < self.safe_drop() * ONE - PROBE || !self.place(i, [at[0], at[1] + BUNGEE_START]) {
+        if drop < Self::safe_drop() * ONE - PROBE || !self.place(i, [at[0], at[1] + BUNGEE_START]) {
             return;
         }
         if !self.attach(i, at, BUNGEE_DRAG, BUNGEE_STEEP) {

@@ -7,7 +7,7 @@ struct Panel {
     size: vec2<i32>,
     // Column, row.
     hovered: vec2<i32>,
-    // Two for each row: weapons (0: none) of its five cells, then its label.
+    // Two for each row: weapons (0: none, < 0: it is on) of its five cells, then its label.
     rows: array<vec4<i32>, 26>,
     count: i32,
 }
@@ -61,10 +61,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 color = GREY;
             } else if all(inner >= vec2<i32>(1)) && all(inner <= vec2<i32>(24)) {
                 // The icon's middle.
-                let ink = inner + vec2<i32>(3, weapon * 32 - 29);
+                let ink = inner + vec2<i32>(3, abs(weapon) * 32 - 29);
                 if weapon > 0 && hovered {
                     color = over(textureLoad(high, ink, 0), color);
-                } else if weapon > 0 {
+                } else if weapon > 0 || (weapon < 0 && ((inner.x ^ inner.y) & 1) == 0) {
                     color = over(textureLoad(low, ink, 0), color);
                 }
             } else if hovered && all(inner >= vec2<i32>(0)) && all(inner <= vec2<i32>(25)) {

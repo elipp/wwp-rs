@@ -1,5 +1,5 @@
 //! Crates: `Task_Crate` (0x40d3f0, update 0x40ceb0), where they come down (0x4327f0), who takes them (0x40b490). Whether one comes:
-//! `turn`. Offsets are the original's. Not ported: utilities, crates with traps, crate spy.
+//! `turn`. Offsets are the original's. Not ported: crates with traps, crate spy.
 
 use crate::body::{Body, Kind, layer};
 use crate::fixed::ONE;
@@ -42,6 +42,24 @@ const SKY: i32 = -256;
 pub enum Goods {
     Weapon { weapon: Weapon, count: i32 },
     Health(i32),
+}
+
+/// What it says and looks like. +0x124.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sort {
+    Weapon,
+    Health,
+    Utility,
+}
+
+impl Goods {
+    pub fn sort(&self) -> Sort {
+        match self {
+            Goods::Weapon { weapon, .. } if weapon.utility() => Sort::Utility,
+            Goods::Weapon { .. } => Sort::Weapon,
+            Goods::Health(_) => Sort::Health,
+        }
+    }
 }
 
 /// +0xf8.

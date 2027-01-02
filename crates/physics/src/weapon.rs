@@ -42,6 +42,8 @@ pub enum Weapon {
     HolyHandGrenade = 43,
     PetrolBomb = 47,
     Skunk = 48,
+    LowGravity = 63,
+    FastWalk = 64,
 }
 
 /// What a missile's sprite shows. +0x64.
@@ -244,6 +246,8 @@ pub enum Load {
     Drill { blow: Blow, life: i32 },
     /// `State::Bursting`; size of its blast, +0x38, its gas's poison, +0x34. +0x30 = 5.
     Bomber { size: i32, poison: i32 },
+    /// Sets this bit of `Team::on`, +0x38; costs no turn. +0x30 = 0x13.
+    Utility(u32),
 }
 
 #[derive(Debug)]
@@ -314,7 +318,15 @@ impl Row {
     /// Row +0x2c = 4 but the rope.
     pub(crate) fn melee(&self) -> bool {
         use Load::*;
-        matches!(self.load, Blow(_) | Uppercut { .. } | Ball(_) | Chop(_) | Torch(_) | Drill { .. } | Bomber { .. })
+        matches!(self.load, Blow(_) | Uppercut { .. } | Ball(_) | Chop(_) | Torch(_) | Drill { .. } | Bomber { .. } | Utility(_))
+    }
+
+    /// 0x41fc60.
+    pub(crate) fn utility(&self) -> Option<u32> {
+        match self.load {
+            Load::Utility(bit) => Some(bit),
+            _ => None,
+        }
     }
 
     /// The worm takes it in its hand. 0x41e100, 0x419130.
@@ -365,6 +377,10 @@ impl Hand {
         id == self.raise | REVERSED || self.lower == Some(id) || self.ends.iter().any(|e| e.1 == id)
     }
 }
+
+/// Of `Team::on`.
+pub(crate) const LOW_GRAVITY: u32 = 1;
+pub(crate) const FAST_WALK: u32 = 2;
 
 /// Land, worms, 5, 6, crates, 15. Neither mines nor graves nor missiles.
 const TOUCHED: u32 = 0x867e;
@@ -805,6 +821,10 @@ const DRAGON_BALL: Row = melee(
 
 const SUICIDE_BOMBER: Row = melee(Load::Bomber { size: 30, poison: 5 }, tool(0x154));
 
+const LOW_GRAVITY_ROW: Row = melee(Load::Utility(LOW_GRAVITY), tool(0x154));
+
+const FAST_WALK_ROW: Row = melee(Load::Utility(FAST_WALK), tool(0x154));
+
 /// Hurts by the fall only.
 const PROD: Row = melee(
     Load::Blow(Blow {
@@ -873,7 +893,7 @@ const BASEBALL_BAT: Row = Row {
 };
 
 impl Weapon {
-    pub const ALL: [Weapon; 28] = [
+    pub const ALL: [Weapon; 30] = [
         Weapon::Bazooka,
         Weapon::HomingMissile,
         Weapon::Mortar,
@@ -902,6 +922,8 @@ impl Weapon {
         Weapon::HolyHandGrenade,
         Weapon::PetrolBomb,
         Weapon::Skunk,
+        Weapon::LowGravity,
+        Weapon::FastWalk,
     ];
 
     /// The weapon panel's row and F key; in it they are by number. +0x04, 0x4305d0.
@@ -916,7 +938,9 @@ impl Weapon {
             32..=36 => 7,
             37..=41 => 8,
             42..=46 => 9,
-            _ => 10,
+            47..=51 => 10,
+            // Util, without a key.
+            _ => 0,
         }
     }
 
@@ -940,7 +964,19 @@ impl Weapon {
                 | Parachute
                 | HolyHandGrenade
                 | Skunk
+                | LowGravity
+                | FastWalk
         )
+    }
+
+    /// Comes in crates of its own; can be on. 0x4588c0.
+    pub fn utility(self) -> bool {
+        (0x3e..=0x46).contains(&(self as usize))
+    }
+
+    /// By `Team::on`: cannot be taken again. 0x45b660.
+    pub fn is_on(self, on: u32) -> bool {
+        self.row().utility().is_some_and(|bit| on & bit != 0)
     }
 
     /// In a crate: how likely, against the others, and how many. 0: never. +0x20, +0x24, by the scheme's.
@@ -955,6 +991,8 @@ impl Weapon {
             PetrolBomb => (20, 2),
             HomingMissile | Mortar | BananaBomb | BattleAxe | Dynamite | Mine | Sheep | PneumaticDrill | BaseballBat | Bungee | Parachute
             | Skunk => (20, 1),
+            LowGravity => (10, 1),
+            FastWalk => (20, 1),
         }
     }
 
@@ -988,6 +1026,8 @@ impl Weapon {
             Weapon::HolyHandGrenade => &HOLY_HAND_GRENADE,
             Weapon::PetrolBomb => &PETROL_BOMB,
             Weapon::Skunk => &SKUNK,
+            Weapon::LowGravity => &LOW_GRAVITY_ROW,
+            Weapon::FastWalk => &FAST_WALK_ROW,
         }
     }
 }
@@ -1085,5 +1125,7 @@ impl Default for Stock {
             .with(Weapon::HolyHandGrenade, 0)
             .with(Weapon::PetrolBomb, 2)
             .with(Weapon::Skunk, 1)
+            .with(Weapon::LowGravity, 0)
+            .with(Weapon::FastWalk, 0)
     }
 }

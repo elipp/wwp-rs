@@ -22,7 +22,7 @@ use physics::flame::Flame;
 use physics::gas::Gas;
 use physics::melee::Ball;
 use physics::shape::{self, Shape};
-use physics::supply::{Drop, Goods};
+use physics::supply::Drop;
 use physics::torch::BURN;
 use physics::turn::{Game, Scheme};
 use physics::weapon::{Faces, Stock, Weapon};
@@ -54,7 +54,7 @@ const SPARKS: [usize; 4] = [0x84, 0x83, 0x82, 0x81];
 const MOST_SMOKE: usize = 48;
 /// By heat.
 const DRUMS: usize = 0x77;
-/// Lying, by parachute, appearing: of a weapon, of health. 0x40c7c0.
+/// Lying, by parachute, appearing: of a weapon, of health, of a utility. 0x40c7c0.
 const CRATES: [usize; 3] = [0x69, 0x6c, 0x74];
 /// Small to big; 0x4404d0.
 const CLOUDS: [usize; 3] = [0x272, 0x273, 0x274];
@@ -298,8 +298,8 @@ pub struct Art {
     /// As `DRUMS`; in water.
     drums: Vec<Reel>,
     sunk_drum: Reel,
-    /// As `CRATES`, in water; each of a weapon, of health.
-    crates: [[Reel; 2]; 4],
+    /// As `CRATES`, in water; each by `Sort`.
+    crates: [[Reel; 3]; 4],
     /// Small to big.
     bubbles: Vec<Reel>,
     /// As `FIRES`, `SPARKS`. In one sheet with `smoke`, `fizzle`, `scorched`.
@@ -807,8 +807,8 @@ fn art(files: &Banks, images: &mut Assets<Image>) -> Art {
     let mines = MINES.map(|i| Reel::new(&files.main, i, images));
     let strikes = STRIKES.map(|id| Reel::new(&files.main, id - 2, images));
     let [rising, ball] = [RISING, BALL].map(|i| Reel::new(&files.main, i, images));
-    let crates = CRATES.map(|from| [0, 1].map(|n| Reel::new(&files.main, from + n, images)));
-    let sunk_crates = [0, 1].map(|n| Reel::new(&files.water, SUNK_CRATE + n, images));
+    let crates = CRATES.map(|from| [0, 1, 2].map(|n| Reel::new(&files.main, from + n, images)));
+    let sunk_crates = [0, 1, 2].map(|n| Reel::new(&files.water, SUNK_CRATE + n, images));
     let [lying, chute, appearing] = crates;
     let crates = [lying, chute, appearing, sunk_crates];
     let sunk_drum = Reel::new(&files.water, SUNK_DRUM, images);
@@ -1287,7 +1287,7 @@ fn effects(
             effect.speed = (speed + push) * 0.8;
         }
         if effect.kind == Kinds::Casing {
-            effect.speed.y += GRAVITY as f32 / 65536.0;
+            effect.speed.y += shown.as_ref().map_or(GRAVITY, |s| s.game.world.gravity) as f32 / 65536.0;
         }
     }
 }
@@ -1407,7 +1407,7 @@ pub fn sync(
                     Drop::Appearing(shown) => (2, ONE - shown & 0xffff),
                     Drop::Sunk => (3, c.phase),
                 };
-                (art.crates[n][matches!(c.goods, Goods::Health(_)) as usize].at(phase), false, None)
+                (art.crates[n][c.goods.sort() as usize].at(phase), false, None)
             }
             Kind::Plain => (None, false, None),
         };
@@ -1616,6 +1616,7 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use bevy::window::PrimaryWindow;
     use physics::missile::Throw;
+    use physics::supply::Goods;
     use physics::turn::Message;
 
     use super::*;
@@ -2439,7 +2440,7 @@ mod tests {
             app.update();
         }
         let worm = selected(app).clone();
-        for (up, goods) in [(300, Goods::Health(25)), (10, Goods::Weapon { weapon: Weapon::Sheep, count: 1 })] {
+        for (up, goods) in [(300, Goods::Health(25)), (300, Goods::Weapon { weapon: Weapon::LowGravity, count: 1 }), (10, Goods::Weapon { weapon: Weapon::Sheep, count: 1 })] {
             let at = [worm.at[0], worm.at[1] - up * ONE];
             let id = app.world_mut().resource_mut::<Shown>().game.world.spawn_crate(at, goods);
             updates(app, 3);

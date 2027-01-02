@@ -1,5 +1,5 @@
 //! The weapon panel, `WeaponPanelIcons` (0x45b530): right click. One quad (`weapon_panel.wesl`) and its cursor, never despawned.
-//! Made of what the team has left; the rows are the F keys'. Not ported: weapons that are delayed (dithered), colors of the super weapons' frames.
+//! Made of what the team has left; the rows are the F keys'. Not ported: weapons that are delayed (dithered), the super weapons' frame.
 
 use std::io;
 use std::sync::Mutex;
@@ -18,6 +18,7 @@ use crate::hud;
 use crate::ui::{self, Face, Fonts, GREY, Place, QuadMesh, Screen, WHITE, linear, look};
 use crate::land_view::{Controls, Shown};
 use crate::play::Art;
+use crate::setup;
 use crate::view;
 use crate::weapon_box::ICON;
 
@@ -52,7 +53,7 @@ pub struct Files {
 
 pub fn load(gfx: &Archive) -> io::Result<Files> {
     let icons = [img::parse(gfx.get("iconlo.img")?)?, img::parse(gfx.get("iconhi.img")?)?];
-    if icons.iter().any(|i| i.pixels.width != ICON || i.pixels.height < Weapon::NinjaRope as usize * ICON) {
+    if icons.iter().any(|i| i.pixels.width != ICON || i.pixels.height < Weapon::FastWalk as usize * ICON) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "icons are missing"));
     }
     Ok(Files { icons })
@@ -103,6 +104,8 @@ pub struct Panel {
     slide: [i32; 2],
     /// What `rows` were made of.
     of: Option<(Active, Stock)>,
+    /// `Team::on`.
+    on: u32,
     /// F key and weapons.
     rows: Vec<(usize, Vec<Weapon>)>,
     /// The cursor, px from the top left; +0x30. And its speed until a cell's middle, +0x18.
@@ -128,6 +131,11 @@ impl Panel {
 
     /// 0x45c500.
     fn hovered(&self) -> Option<Weapon> {
+        self.under().filter(|w| !w.is_on(self.on))
+    }
+
+    /// Also one that is on.
+    fn under(&self) -> Option<Weapon> {
         let cell = self.cell(self.at);
         self.rows.get(cell.y as usize)?.1.get(cell.x as usize).copied()
     }
@@ -139,6 +147,7 @@ impl Panel {
     /// 0x45bf90.
     fn fill(&mut self, game: &Game, active: Active) {
         let stock = game.teams[active.team].stock;
+        self.on = game.teams[active.team].on;
         if self.of == Some((active, stock)) {
             return;
         }
@@ -305,19 +314,24 @@ pub fn draw(
     let mut rows = [IVec4::ZERO; 2 * ROWS];
     for (i, (key, weapons)) in panel.rows.iter().enumerate() {
         for (column, &weapon) in weapons.iter().enumerate() {
-            rows[2 * i + column / 4][column % 4] = weapon as i32;
+            rows[2 * i + column / 4][column % 4] = if weapon.is_on(panel.on) { -(weapon as i32) } else { weapon as i32 };
         }
         rows[2 * i + 1].y = *key as i32;
     }
     let uniform = Uniform {
-        frame: linear(if weapon.is_some() { WHITE } else { GREY }),
+        frame: linear(match weapon {
+            Some(w) if w.utility() => setup::Color::Blue.bar(),
+            Some(_) => WHITE,
+            None => GREY,
+        }),
         size: panel.size(),
         hovered: panel.cell(panel.at),
         rows,
         count: panel.rows.len() as i32,
     };
     ui::set(&mut materials, material, uniform);
-    let caption = Some((weapon, weapon.map_or(0, |w| stock.of(w))));
+    let under = panel.under();
+    let caption = Some((under, under.map_or(0, |w| stock.of(w))));
     if *captioned != caption
         && let Some(mut look) = materials.get_mut(&material.0)
     {

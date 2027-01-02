@@ -6,10 +6,10 @@ use physics::body::{Body, Kind};
 use physics::fixed::ONE;
 use physics::missile::Throw;
 use physics::shape::{self, Shape};
-use physics::supply::{Crate, Drop, Goods};
+use physics::supply::{Crate, Drop, Goods, Sort};
 use physics::turn::{Game, Message, Scheme, Sudden};
 use physics::weapon::{Stock, Weapon};
-use physics::world::{Event, Input, World};
+use physics::world::{Event, GRAVITY, Input, World};
 use physics::worm::{Act, HEALTH, State, Worm};
 
 const WIDTH: usize = 1920;
@@ -1545,6 +1545,103 @@ fn the_parachute_costs_one_but_no_turn() {
     act(&mut game, Act::Fire);
     assert!(matches!(game.world.bodies().last().unwrap().kind, Kind::Missile(_)));
     assert_eq!((worm(&game, id).state, active(&game)), (State::Gliding, id));
+}
+
+/// It costs no turn, halves gravity from then on, cannot be taken again, and ends with the next turn.
+#[test]
+fn low_gravity_lasts_a_turn() {
+    let scheme = Scheme { stock: Stock::default().with(Weapon::LowGravity, 3), turn: 10, ..no_crates() };
+    let mut game = game_at(scheme, 0, &[&[600], &[1500]]);
+    let id = begin(&mut game);
+    let team = game.active().unwrap().team;
+    act(&mut game, Act::Choose(Weapon::LowGravity));
+    until(&mut game, 60, |g| worm(g, id).state == State::Aiming);
+    assert!(worm(&game, id).shows_weapon());
+    act(&mut game, Act::Fire);
+    until(&mut game, 20, |g| worm(g, id).state == State::Standing);
+    assert_eq!((game.teams[team].stock.of(Weapon::LowGravity), game.world.gravity), (2, GRAVITY / 2));
+    assert!(Weapon::LowGravity.is_on(game.teams[team].on));
+    assert_eq!((worm(&game, id).weapon, active(&game), game.retreat()), (Weapon::Bazooka, id, 0));
+    act(&mut game, Act::Choose(Weapon::LowGravity));
+    assert_eq!(worm(&game, id).weapon, Weapon::Bazooka);
+
+    act(&mut game, Act::JumpUp);
+    until(&mut game, 60, |g| worm(g, id).state == State::Jumping);
+    let vy = |g: &Game| body(g, id).unwrap().speed[1];
+    let before = vy(&game);
+    game.tick(&[]);
+    assert_eq!(vy(&game) - before, GRAVITY / 2);
+
+    until(&mut game, 2000, |g| g.active().is_some_and(|a| a.worm != id));
+    game.tick(&[]);
+    assert_eq!(game.world.gravity, GRAVITY);
+    until(&mut game, 4000, |g| g.active().is_some_and(|a| a.worm == id));
+    game.tick(&[]);
+    assert_eq!((game.teams[team].on, game.world.gravity), (0, GRAVITY));
+}
+
+/// It stays in its jump, and the turn goes on.
+#[test]
+fn low_gravity_in_a_jump() {
+    let scheme = Scheme { stock: Stock::default().with(Weapon::LowGravity, 1), ..no_crates() };
+    let mut game = game_at(scheme, 0, &[&[600], &[1500]]);
+    let id = begin(&mut game);
+    act(&mut game, Act::Choose(Weapon::LowGravity));
+    act(&mut game, Act::JumpUp);
+    until(&mut game, 60, |g| worm(g, id).state == State::Jumping);
+    act(&mut game, Act::Fire);
+    assert_eq!((worm(&game, id).state, worm(&game, id).weapon), (State::Jumping, Weapon::Bazooka));
+    assert_eq!((game.world.gravity, game.retreat(), active(&game)), (GRAVITY / 2, 0, id));
+    until(&mut game, 200, |g| worm(g, id).state == State::Standing);
+    act(&mut game, Act::Fire);
+    assert_eq!(worm(&game, id).state, State::Charging);
+}
+
+/// Steps of a walk run up from 1 a tick to 2 in 33 ticks, anew after each stop; until its next turn.
+#[test]
+fn fast_walk_lasts_a_turn() {
+    let scheme = Scheme { stock: Stock::default().with(Weapon::FastWalk, 1), turn: 20, ..no_crates() };
+    let mut game = game_at(scheme, 0, &[&[600], &[1500]]);
+    let id = begin(&mut game);
+    let team = game.active().unwrap().team;
+    // Px, by ticks 1..=60, 61..=120.
+    let stroll = |game: &mut Game, by: Act| {
+        let way = [0; 2].map(|_| {
+            let from = body(game, id).unwrap().at[0];
+            (0..60).for_each(|_| act(game, by.clone()));
+            (body(game, id).unwrap().at[0] - from).abs() >> 16
+        });
+        until(game, 10, |g| worm(g, id).state == State::Standing);
+        way
+    };
+    let [_, slow] = stroll(&mut game, Act::Right);
+    act(&mut game, Act::Choose(Weapon::FastWalk));
+    until(&mut game, 60, |g| worm(g, id).state == State::Aiming);
+    act(&mut game, Act::Fire);
+    until(&mut game, 20, |g| worm(g, id).state == State::Standing);
+    assert!(Weapon::FastWalk.is_on(game.teams[team].on));
+    assert_eq!((game.teams[team].stock.of(Weapon::FastWalk), active(&game), game.retreat()), (0, id, 0));
+    for by in [Act::Left, Act::Right] {
+        let [first, fast] = stroll(&mut game, by);
+        assert!((fast - 2 * slow).abs() <= 9 && first > slow && first < fast, "{slow} {first} {fast}");
+    }
+
+    until(&mut game, 4000, |g| g.active().is_some_and(|a| a.worm != id));
+    until(&mut game, 4000, |g| g.active().is_some_and(|a| a.worm == id));
+    assert_eq!(game.teams[team].on, 0);
+    let [_, after] = stroll(&mut game, Act::Left);
+    assert!((after - slow).abs() <= 9, "{slow} {after}");
+}
+
+/// Of their own; nothing else is in them.
+#[test]
+fn utility_crates_come() {
+    let scheme = Scheme { utility_crates: 100, stock: Stock::default(), ..no_crates() };
+    let mut game = game_at(scheme, 1, &[&[200], &[1700]]);
+    game.tick(&[]);
+    until(&mut game, 10, |g| !crates(g).is_empty());
+    assert!(matches!(crates(&game)[0].1.goods, Goods::Weapon { weapon, count: 1 } if weapon.utility()));
+    assert!(matches!(game.text(), Some((Message::Crate { sort: Sort::Utility, .. }, _))));
 }
 
 fn crates<'a>(game: &'a Game) -> Vec<(&'a Body, &'a Crate)> {

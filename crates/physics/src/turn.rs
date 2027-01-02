@@ -1,5 +1,5 @@
 //! `Task_TurnGame` (0x454160, update 0x455610): whose turn it is, the clocks, and what is settled between turns.
-//! Left out: comments (0x454b50), crates with utilities or super weapons, the nuclear strike's looks, cheering.
+//! Left out: comments (0x454b50), crates with super weapons, the nuclear strike's looks, cheering.
 
 use std::collections::VecDeque;
 
@@ -9,9 +9,9 @@ use crate::bag::Bag;
 use crate::body::{Body, Kind};
 use crate::fixed::{ONE, div};
 use crate::missile::TICK_MS;
-use crate::supply::{Goods, Taken};
-use crate::weapon::{Stock, Weapon};
-use crate::world::{Event, Input, World};
+use crate::supply::{Goods, Sort, Taken};
+use crate::weapon::{FAST_WALK, LOW_GRAVITY, Stock, Weapon};
+use crate::world::{Event, GRAVITY, Input, World};
 use crate::worm::{Act, FALL_DAMAGE, HEALTH, Worm};
 
 /// The teams' bars slide by it, a tick. 0x44b000.
@@ -24,9 +24,12 @@ const BAR_STEP: i32 = 0x28f;
 const FALLOUT: i32 = 5;
 /// At a time.
 const CRATES: usize = 5;
-/// Comments on a new crate: weapon, health. 0x927838, 0x927d48.
+/// Of a team's utilities, those that end as its next turn starts. 0x4544d0.
+const PASSING: u32 = 0x17;
+/// Comments on a new crate: weapon, health, utility. 0x927838, 0x927d48, 0x927d1c.
 pub const WEAPON_COMMENTS: usize = 19;
 pub const HEALTH_COMMENTS: usize = 9;
+pub const UTILITY_COMMENTS: usize = 10;
 
 /// What a turn's ticket is for. 0x453b20.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +37,6 @@ enum Ticket {
     Nothing,
     Weapon,
     Health,
-    /// Not ported: nothing comes.
     Utility,
 }
 
@@ -146,6 +148,8 @@ pub struct Team {
     /// Its bar: of the largest team's health at the start, 16.16; runs after `health`. Game +0x221c.
     pub bar: i32,
     pub stock: Stock,
+    /// Its utilities in use, by bit: `Weapon::is_on`. Records +8.
+    pub on: u32,
 }
 
 impl Team {
@@ -170,8 +174,8 @@ pub enum Message {
     Shots { team: usize, left: i32 },
     /// By gas; `comment`: index below `gas::COMMENTS`. 0x41b310, case 0x52.
     Sick { team: usize, worm: u32, comment: usize },
-    /// A crate comes down; `comment`: below `WEAPON_COMMENTS` or `HEALTH_COMMENTS`.
-    Crate { health: bool, comment: usize },
+    /// A crate comes down; `comment`: below `WEAPON_COMMENTS`, `HEALTH_COMMENTS` or `UTILITY_COMMENTS`.
+    Crate { sort: Sort, comment: usize },
     /// Out of a crate. 0x40b490.
     Took { team: usize, goods: Goods },
     SuddenDeath,
@@ -286,6 +290,8 @@ pub struct Game {
     /// The largest team's health at the start. Game +0x608.
     most: i32,
     begun: bool,
+    /// Percent. Game +0x604.
+    gravity: i32,
     /// None came since the last turn. +0x194.
     crate_due: bool,
     /// One is on its way: it can be hurried. +0x198.
@@ -327,7 +333,7 @@ impl Game {
             .enumerate()
             .map(|(ally, ids)| {
                 let worms: Vec<_> = ids.iter().map(|&id| Record { id, health: scheme.health, gone: false }).collect();
-                Team { ally, last: None, bar: ONE, worms, stock: scheme.stock }
+                Team { ally, last: None, bar: ONE, worms, stock: scheme.stock, on: 0 }
             })
             .collect();
         let most = teams.iter().map(Team::health).max().unwrap_or(0).max(1);
@@ -352,6 +358,7 @@ impl Game {
             poison_due: false,
             most,
             begun: false,
+            gravity: 100,
             crate_due: true,
             crate_comes: false,
             tickets: tickets(&scheme),
@@ -465,7 +472,7 @@ impl Game {
                         continue;
                     }
                     if let Act::Choose(weapon) = act
-                        && !self.active.is_some_and(|a| self.teams[a.team].stock.has(weapon))
+                        && !self.active.map(|a| &self.teams[a.team]).is_some_and(|t| t.stock.has(weapon) && !weapon.is_on(t.on))
                     {
                         continue;
                     }
@@ -507,6 +514,7 @@ impl Game {
             }
             passed.push(input.clone());
         }
+        self.world.fast_walk = self.active.is_some_and(|a| self.teams[a.team].on & FAST_WALK != 0);
         let events = self.world.tick(&passed);
         // 0x418920, 0x4189b0: also if it was so before.
         if let Some((_, worm)) = set.and_then(|id| self.body(id)) {
@@ -519,6 +527,10 @@ impl Game {
         }
         if let Some(weapon) = self.world.fired.take() {
             self.unspent = Some(weapon);
+            // 0x41fc60.
+            if let (Some(bit), Some(active)) = (weapon.row().utility(), self.active) {
+                self.teams[active.team].on |= bit;
+            }
             // It is not the turn's shot.
             if matches!(weapon, Weapon::NinjaRope | Weapon::Bungee | Weapon::Parachute) {
                 self.spend();
@@ -526,7 +538,13 @@ impl Game {
             }
         }
         if self.world.shot {
+            let free = self.unspent.is_some_and(Weapon::utility);
             self.spend();
+            // Row +0x14 = 0: the turn goes on.
+            if free {
+                self.world.shot = false;
+                self.rearm();
+            }
         }
         for (worm, comment) in std::mem::take(&mut self.world.sickened) {
             if let Some(team) = self.body(worm).map(|(_, w)| w.team) {
@@ -559,7 +577,7 @@ impl Game {
     fn rearm(&mut self) {
         let Some(Active { team, worm }) = self.active else { return };
         let stock = self.teams[team].stock;
-        if self.body(worm).is_some_and(|(_, w)| !stock.has(w.weapon) || w.weapon.row().seeks() || w.weapon == Weapon::Parachute)
+        if self.body(worm).is_some_and(|(_, w)| !stock.has(w.weapon) || w.weapon.row().seeks() || w.weapon == Weapon::Parachute || w.weapon.utility())
             && let Some(weapon) = stock.first()
         {
             self.world.rearm(worm, weapon);
@@ -700,6 +718,10 @@ impl Game {
                 return;
             }
         }
+        if self.active.is_some_and(|a| self.teams[a.team].on & LOW_GRAVITY != 0) {
+            self.gravity = 50;
+        }
+        self.world.gravity = self.gravity * GRAVITY / 100;
         // 0x452c40.
         if self.active.and_then(|a| self.body(a.worm)).is_some_and(|(_, w)| w.state.hangs()) {
             self.retreat = self.retreat.max(self.scheme.rope_retreat * 1000);
@@ -785,6 +807,9 @@ impl Game {
         // 0x44ab80.
         let dead = self.world.bodies.iter().filter(|b| b.worm().is_some_and(|w| w.health == 0));
         if let Some(id) = dead.min_by_key(|b| b.at[0]).map(|b| b.id) {
+            if self.active.is_none() {
+                self.gravity = 100;
+            }
             let worm = self.world.worms_mut().find(|&(i, _)| i == id);
             worm.expect("it was just found").1.dying = true;
             return;
@@ -886,7 +911,8 @@ impl Game {
         }
         let Some(at) = self.world.find_place() else { return false };
         let goods = match ticket {
-            Ticket::Weapon => self.pick_weapon(team),
+            Ticket::Weapon => self.pick_weapon(team, false),
+            Ticket::Utility => self.pick_weapon(team, true),
             Ticket::Health if self.sudden_in == 0 && !self.sudden => Some(Goods::Health(self.scheme.crate_health)),
             _ => None,
         };
@@ -895,21 +921,23 @@ impl Game {
         true
     }
 
-    /// `Input::Crate`: weapon or health evenly, also in a turn and above `CRATES`. Nothing if there is no place.
+    /// `Input::Crate`: weapon, health or utility evenly, also in a turn and above `CRATES`. Nothing if there is no place.
     fn force_crate(&mut self) {
         let Some(team) = self.active.map(|a| a.team).or_else(|| self.upcoming()) else { return };
         let Some(at) = self.world.find_place() else { return };
-        let weapon = self.world.random() >> 8 & 1 != 0;
-        let goods = if weapon { self.pick_weapon(team) } else { None };
+        let goods = match (self.world.random() >> 8) % 3 {
+            0 => None,
+            n => self.pick_weapon(team, n == 2),
+        };
         self.send_crate(at, goods.unwrap_or(Goods::Health(self.scheme.crate_health)));
     }
 
-    /// For a team, by likelihood. One random.
-    fn pick_weapon(&mut self, team: usize) -> Option<Goods> {
+    /// For a team, by likelihood: a utility or another. One random.
+    fn pick_weapon(&mut self, team: usize, utility: bool) -> Option<Goods> {
         let dice = self.world.random() >> 8 & 0xffff;
         let stock = self.teams[team].stock;
         // Not what it has without limit.
-        let odds = || Weapon::ALL.into_iter().map(|w| (w, w.supply())).filter(|&(w, s)| s.0 > 0 && stock.of(w) >= 0);
+        let odds = || Weapon::ALL.into_iter().map(|w| (w, w.supply())).filter(|&(w, s)| w.utility() == utility && s.0 > 0 && stock.of(w) >= 0);
         let total: i32 = odds().map(|(_, s)| s.0).sum();
         let mut sum = 0;
         // 0x435370.
@@ -922,10 +950,14 @@ impl Game {
 
     /// With its comment.
     fn send_crate(&mut self, at: [i32; 2], goods: Goods) {
-        let health = matches!(goods, Goods::Health(_));
-        let comments = if health { HEALTH_COMMENTS } else { WEAPON_COMMENTS };
+        let sort = goods.sort();
+        let comments = match sort {
+            Sort::Weapon => WEAPON_COMMENTS,
+            Sort::Health => HEALTH_COMMENTS,
+            Sort::Utility => UTILITY_COMMENTS,
+        };
         let comment = (self.world.random() & 0xff) as usize % comments;
-        self.texts.push(Message::Crate { health, comment });
+        self.texts.push(Message::Crate { sort, comment });
         self.world.spawn_crate(at, goods);
         self.world.stir();
         self.crate_comes = true;
@@ -969,6 +1001,8 @@ impl Game {
         self.round = (self.round + 999) / 1000 * 1000;
         self.retreat = self.scheme.retreat * 1000;
         self.pause = self.scheme.hot_seat * 1000;
+        self.gravity = 100;
+        self.teams[team].on &= !PASSING;
         self.acted = false;
         self.world.shot = false;
         self.world.select(worm);
